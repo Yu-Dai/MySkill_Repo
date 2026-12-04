@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src file: data: blob:">
+<title>QuickNote 筆記本</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="notebook">
+  <aside class="side">
+    <div class="search"><input type="text" id="search" placeholder="搜尋筆記…"></div>
+    <nav id="nav"></nav>
+    <div class="sidefoot">
+      <button id="btnFolder">開啟資料夾</button>
+      <button id="btnSettings">設定</button>
+    </div>
+  </aside>
+  <section class="main">
+    <div class="toolbar">
+      <div class="meta" id="meta"></div>
+      <span id="actions"></span>
+    </div>
+    <div class="content" id="content"></div>
+  </section>
+  <script src="notebook.js"></script>
+</body>
+</html>

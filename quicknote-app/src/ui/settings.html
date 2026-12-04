@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src file: data: blob:">
+<title>QuickNote 設定</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="settings">
+  <h2>AI 連線（OpenAI 相容 API）</h2>
+  <label for="apiBase">API 網址</label>
+  <input type="text" id="apiBase" placeholder="例如 https://ai.公司網域/v1">
+  <p class="hint">填到 /v1 為止，程式會自動接上 /chat/completions。</p>
+  <label for="model">模型名稱</label>
+  <input type="text" id="model" placeholder="公司提供的模型 ID">
+  <label for="apiKey">API Key</label>
+  <input type="password" id="apiKey" autocomplete="off">
+  <p class="hint" id="keyHint"></p>
+  <div class="check"><input type="checkbox" id="vision"><label for="vision" style="margin:0">模型支援看圖（把貼上的圖片一併送給 AI）</label></div>
+  <p class="hint">模型不支援圖片時請關閉；圖片仍會保留在筆記裡，只是 AI 不會讀圖片內容。</p>
+
+  <h2>便利貼</h2>
+  <label for="hotkey">全域快捷鍵（顯示／隱藏）</label>
+  <input type="text" id="hotkey" placeholder="例如 Alt+` 或 Ctrl+Alt+N">
+  <div class="check"><input type="checkbox" id="autoLaunch"><label for="autoLaunch" style="margin:0">開機自動啟動（僅安裝版有效）</label></div>
+
+  <h2>筆記存放位置</h2>
+  <div class="row"><input type="text" id="dataDir"><button id="btnPick">選擇…</button></div>
+  <p class="hint">全部是 Markdown 與圖片檔，可放在 OneDrive 同步，也可直接給其他知識庫工具使用。</p>
+
+  <div class="actions">
+    <div class="msg" id="msg"></div>
+    <button id="btnTest">測試連線</button>
+    <button class="primary" id="btnSave">儲存</button>
+  </div>
+  <script src="settings.js"></script>
+</body>
+</html>

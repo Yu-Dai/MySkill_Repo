@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src file: data: blob:">
+<title>QuickNote</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="sticky">
+  <div class="bar">
+    <span>隨手記</span>
+    <button class="ghost" id="btnNotebook" title="開啟筆記本">筆記本</button>
+    <button class="ghost" id="btnSettings" title="設定">設定</button>
+    <button class="ghost" id="btnHide" title="隱藏（Esc）" aria-label="隱藏">✕</button>
+  </div>
+  <textarea id="text" placeholder="想到什麼就寫，Ctrl+V 可貼圖。&#10;Ctrl+Enter 存入，之後再交給 AI 整理。" autofocus></textarea>
+  <div class="thumbs" id="thumbs"></div>
+  <div class="foot">
+    <div class="status" id="status"></div>
+    <button id="btnOrganize" title="把待整理的隨手記交給 AI 歸檔">整理</button>
+    <button class="primary" id="btnSave" title="Ctrl+Enter">存入</button>
+  </div>
+  <script src="sticky.js"></script>
+</body>
+</html>

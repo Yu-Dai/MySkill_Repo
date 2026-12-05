@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuickNote 使用流程</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* 版面：左邊是五個步驟的故事，右邊是該步驟可以實際操作的畫面 */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f3f5f8, #13171c);
+  --surface: light-dark(#ffffff, #1b2027);
+  --line: light-dark(#dbe1e8, #2d353f);
+  --text: light-dark(#1c2530, #e4e9ef);
+  --muted: light-dark(#64707d, #94a1ae);
+  --accent: light-dark(#0f6e84, #5cc4d8);
+  --accent-soft: light-dark(#e1f0f4, #17353f);
+  --on-accent: light-dark(#ffffff, #0c1a1f);
+  --sticky: light-dark(#fff1a8, #4b4420);
+  --sticky-bar: light-dark(#f4dc6b, #5d5426);
+  --sticky-ink: light-dark(#3d3208, #f4e8a8);
+  --new: light-dark(#1b8a4b, #5fd38d);
+  --new-soft: light-dark(#e8f6ee, #15301f);
+  --desk: light-dark(#c9d3dd, #0c0f13);
+  --code-bg: light-dark(#edf0f4, #252c35);
+  --font-body: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif;
+  --font-mono: "IBM Plex Mono", Consolas, monospace;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--text); font-family: var(--font-body); font-size: 14px; line-height: 1.6; display: grid; grid-template-columns: 300px minmax(0, 1fr); }
+button, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 4px 11px; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .4; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 500; }
+select { border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 3px 6px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+kbd { font-family: var(--font-mono); font-size: 12px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--surface); white-space: nowrap; }
+
+/* 步驟 */
+.rail { background: var(--surface); border-right: 1px solid var(--line); padding: 18px 16px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
+.rail h1 { font-size: 16px; margin: 0 0 2px; }
+.rail > p { margin: 0 0 10px; color: var(--muted); font-size: 12.5px; }
+.step { display: grid; grid-template-columns: 26px 1fr; gap: 0 8px; text-align: left; border: 1px solid transparent; background: none; padding: 8px; border-radius: 8px; }
+.step i { font-style: normal; width: 24px; height: 24px; border-radius: 50%; border: 1.5px solid var(--line); display: grid; place-items: center; font-size: 12.5px; font-weight: 700; color: var(--muted); }
+.step b { font-weight: 500; }
+.step span { grid-column: 2; color: var(--muted); font-size: 12.5px; display: none; }
+.step.on { background: var(--accent-soft); border-color: var(--accent); }
+.step.on i { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.step.on span { display: block; }
+.rail .next { margin-top: 10px; }
+
+/* 舞台 */
+.stage { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.say { padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--surface); min-height: 62px; }
+.say b { display: block; }
+.say span { color: var(--muted); font-size: 13px; }
+.screen { flex: 1; min-height: 0; position: relative; overflow: auto; }
+
+/* 假桌面 */
+.desk { position: absolute; inset: 0; background: var(--desk); padding: 22px; min-height: 420px; }
+.work { height: 100%; background: var(--surface); border-radius: 8px; opacity: .55; padding: 16px; display: flex; flex-direction: column; gap: 10px; color: var(--muted); }
+.work div { height: 12px; border-radius: 6px; background: var(--line); }
+.sticky { position: absolute; right: 44px; bottom: 44px; width: 340px; background: var(--sticky); color: var(--sticky-ink); border-radius: 6px; box-shadow: 0 10px 30px rgba(0,0,0,.28); display: flex; flex-direction: column; }
+.sticky .bar { display: flex; align-items: center; gap: 2px; padding: 5px 6px; background: var(--sticky-bar); border-radius: 6px 6px 0 0; position: relative; }
+.sticky button { background: none; border-color: transparent; color: inherit; padding: 1px 8px; }
+.sticky button:hover:not(:disabled) { background: rgba(0,0,0,.1); border-color: transparent; }
+.sticky .pg { font-size: 12.5px; font-variant-numeric: tabular-nums; min-width: 36px; text-align: center; }
+.sticky .grow { flex: 1; }
+.sticky .go { background: var(--sticky-ink); color: var(--sticky); font-weight: 500; }
+.sticky .go:hover:not(:disabled) { background: var(--sticky-ink); opacity: .85; }
+.sticky textarea { border: 0; background: none; resize: none; height: 150px; padding: 10px 12px; font-size: 14.5px; line-height: 1.55; outline: none; }
+.sticky img { margin: 0 12px 8px; height: 62px; width: 174px; border-radius: 4px; border: 1px solid rgba(0,0,0,.2); }
+.sticky .foot { padding: 4px 12px 8px; font-size: 11.5px; opacity: .7; }
+.menu { position: absolute; right: 30px; top: 32px; background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 20px rgba(0,0,0,.2); padding: 4px; display: flex; flex-direction: column; z-index: 2; }
+.menu button { text-align: left; color: var(--text); padding: 5px 12px; }
+.menu button:hover:not(:disabled) { background: var(--accent-soft); }
+.pulse { box-shadow: 0 0 0 3px var(--accent); border-radius: 6px; }
+
+/* 筆記本視窗 */
+.win { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--surface); }
+.winbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 20px; border-bottom: 1px solid var(--line); }
+.winbar .grow { flex: 1; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { border-radius: 14px; padding: 2px 12px; }
+.chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 500; }
+.winbody { flex: 1; min-height: 0; display: flex; }
+.side { width: 200px; border-right: 1px solid var(--line); background: var(--bg); padding: 12px 10px; overflow-y: auto; flex-shrink: 0; }
+.side small { display: block; color: var(--muted); font-size: 11.5px; padding: 8px 8px 2px; }
+.side div { padding: 5px 8px; border-radius: 6px; }
+.side div.on { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.paper { flex: 1; overflow-y: auto; padding: 20px 28px 40px; }
+.winfoot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 20px; border-top: 1px solid var(--line); }
+.winfoot .msg { flex: 1; color: var(--muted); font-size: 12.5px; min-width: 160px; }
+.done { color: var(--new); font-weight: 500; }
+
+.note { max-width: 44em; font-size: 15px; line-height: 1.8; outline: none; overflow-wrap: anywhere; }
+.note > * { margin: 0 0 12px; }
+.note h1 { font-size: 22px; }
+.note h2 { font-size: 18px; margin-top: 22px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.note ol, .note ul { padding-left: 1.6em; }
+.note code { font-family: var(--font-mono); font-size: .9em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+.note img { max-width: 100%; border: 1px solid var(--line); border-radius: 6px; display: block; }
+.note table { border-collapse: collapse; }
+.note td, .note th { border: 1px solid var(--line); padding: 4px 11px; text-align: left; }
+.note th { background: var(--code-bg); font-weight: 500; }
+.note.marks [data-new] { background: var(--new-soft); border-radius: 2px; }
+.note.marks h2[data-new], .note.marks ul[data-new], .note.marks p[data-new], .note.marks img[data-new] { box-shadow: -12px 0 0 -8px var(--new); }
+
+@media (max-width: 860px) {
+  html, body { height: auto; }
+  body { display: block; }
+  .rail { border-right: 0; border-bottom: 1px solid var(--line); }
+  .screen { min-height: 540px; }
+  .side { display: none; }
+  .sticky { right: 16px; left: 16px; bottom: 24px; width: auto; }
+}
+</style>
+</head>
+<body>
+<aside class="rail">
+  <h1>QuickNote 使用流程</h1>
+  <p>右邊的畫面可以實際點。內容是固定範例，不會呼叫 AI。</p>
+  <div id="steps" style="display:flex;flex-direction:column;gap:2px"></div>
+  <button class="primary next" id="btnNext">下一步</button>
+  <button id="btnRestart">從頭再看一次</button>
+</aside>
+
+<section class="stage">
+  <div class="say"><b id="sayTitle"></b><span id="sayText"></span></div>
+  <div class="screen" id="screen"></div>
+</section>
+
+<script>
+const SHOT = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="420" height="150" font-family="Segoe UI,sans-serif">' +
+  '<rect width="420" height="150" fill="#f4f5f7"/><rect width="420" height="30" fill="#2b5c8a"/>' +
+  '<text x="12" y="20" fill="#fff" font-size="13">GlobalProtect</text>' +
+  '<circle cx="46" cy="88" r="20" fill="#c9433a"/><text x="39" y="95" fill="#fff" font-size="22">!</text>' +
+  '<text x="80" y="80" font-size="14" fill="#222">Not Connected</text>' +
+  '<text x="80" y="102" font-size="12" fill="#666">Gateway vpn.example.com: connection failed</text></svg>');
+const N = ' data-new="1"';
+
+const STEPS = [
+  { t: '叫出隨手記，寫完就關', d: '按快捷鍵出現，游標已經在裡面。寫完按 Esc 收起，內容自動儲存。', say: '工作到一半想記東西：按 Alt+` 叫出便利貼', text: '試著在黃色便利貼裡打幾個字。沒有存檔鈕，打什麼就存什麼。下次叫出來還是這一頁。' },
+  { t: '想記別的事，換一頁', d: '按 ＋ 開新的一頁，用 ‹ › 翻頁。不用取名字、不用分類。', say: '另一件事就開新的一頁', text: '點 ＋ 新增一頁，點 ‹ › 翻回前一頁。每一頁各自獨立。' },
+  { t: '覺得差不多了，按整理', d: '可以只整理這一頁，或一次整理全部。', say: '按「整理」，選這一頁或全部', text: '點便利貼右上的「整理」。兩個選項都可以點點看。' },
+  { t: '看結果，要改就直接改', d: 'AI 建議歸到哪個主題，綠色是新加的內容。可以直接改字，或換一個主題。', say: 'AI 整理好了，先給你看', text: '綠色是這次新加進去的內容。點進去可以直接改字，上方可以換主題。滿意就按「存檔」。' },
+  { t: '存檔，回去工作', d: '筆記進了筆記本。整理過的便利貼會清掉，原文留底可復原。', say: '完成。筆記已經在筆記本裡', text: '之後再記到同一件事，AI 會併進同一份筆記，不會再東一塊西一塊。' },
+];
+
+// 範例便利貼：id 對應下面的整理結果
+const PAGES0 = [
+  { id: 'vpn', img: true, text: 'vpn又連不上 重開gp就好了 第2次了\n還是不行的話 ipconfig /flushdns  阿明說的\nlog在 C:\\Logs\\gp.log' },
+  { id: 'q1', text: 'Q1報表 12/20前交  要有各區營收比較 北中南\n資料來源問Amy 她說用新的BI不要用舊excel' },
+];
+const RESULTS = {
+  vpn: { title: 'VPN 連線問題', cat: 'IT 環境', isNew: false, html:
+    `<h2>排除步驟</h2><ol><li>確認 GlobalProtect 已登入</li><li${N}>VPN 連不上時，重開 GlobalProtect 即可（已發生第 2 次）。</li><li${N}>仍無法連線時，執行 <code>ipconfig /flushdns</code>（阿明提供）。</li></ol><img${N} src="${SHOT}" alt="GlobalProtect 顯示未連線的截圖">
+     <h2>相關位置</h2><table><thead><tr><th>項目</th><th>位置</th></tr></thead><tbody><tr><td>Portal</td><td><code>vpn.example.com</code></td></tr><tr${N}><td${N}>記錄檔</td><td${N}><code>C:\\Logs\\gp.log</code></td></tr></tbody></table>` },
+  q1: { title: 'Q1 營收報表', cat: '專案', isNew: true, html:
+    `<h2${N}>需求</h2><ul${N}><li>Q1 報表於 12/20 前繳交，需包含各區（北、中、南）營收比較。</li><li>資料來源已詢問 Amy：使用新的 BI，不要用舊的 Excel。</li></ul>` },
+};
+const TOPIC_CHOICES = ['VPN 連線問題', 'Q1 營收報表', '週會記錄', '＋ 建立新主題'];
+
+const $ = (id) => document.getElementById(id);
+let S;
+function restart() {
+  S = { step: 0, pages: PAGES0.map((p) => ({ ...p })), cur: 0, menu: false, results: [], rcur: 0, saved: [] };
+  render();
+}
+const esc = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+
+function go(step) {
+  if (step >= 3 && !S.results.length) startOrganize('all', false);
+  if (step === 4 && !S.saved.length) save(false);
+  S.step = step; S.menu = false;
+  render();
+}
+
+function startOrganize(scope, jump = true) {
+  const pages = (scope === 'all' ? S.pages : [S.pages[S.cur]]).filter((p) => p.text.trim());
+  S.results = pages.map((p) => {
+    const r = RESULTS[p.id];
+    return r ? { ...r, page: p } : { title: '新主題', cat: '未分類', isNew: true, page: p, html: `<p${N}>${esc(p.text).replace(/\n/g, '<br>')}</p>` };
+  });
+  S.rcur = 0; S.saved = [];
+  if (jump && S.results.length) { S.step = 3; S.menu = false; render(); }
+}
+
+function save(jump = true) {
+  const ed = document.querySelector('.note[contenteditable]');
+  if (ed) S.results[S.rcur].html = ed.innerHTML;
+  S.saved = S.results;
+  const gone = new Set(S.results.map((r) => r.page));
+  S.pages = S.pages.filter((p) => !gone.has(p));
+  if (!S.pages.length) S.pages = [{ id: 'blank', text: '' }];
+  S.cur = 0;
+  if (jump) { S.step = 4; render(); }
+}
+
+function renderSteps() {
+  $('steps').innerHTML = STEPS.map((s, i) => `<button class="step ${i === S.step ? 'on' : ''}" data-i="${i}"><i>${i + 1}</i><b>${s.t}</b><span>${s.d}</span></button>`).join('');
+  $('steps').querySelectorAll('button').forEach((b) => (b.onclick = () => go(+b.dataset.i)));
+  $('btnNext').disabled = S.step === STEPS.length - 1;
+  $('sayTitle').textContent = STEPS[S.step].say;
+  $('sayText').textContent = STEPS[S.step].text;
+}
+
+function renderDesk() {
+  const p = S.pages[S.cur];
+  const hi = (n) => (S.step === n ? ' pulse' : '');
+  $('screen').innerHTML = `<div class="desk">
+    <div class="work"><b>你正在工作的視窗</b><div style="width:70%"></div><div style="width:88%"></div><div style="width:52%"></div><div style="width:80%"></div></div>
+    <div class="sticky">
+      <div class="bar">
+        <button id="prev" title="上一頁" aria-label="上一頁" ${S.cur ? '' : 'disabled'} class="${hi(1).trim()}">‹</button>
+        <span class="pg">${S.cur + 1} / ${S.pages.length}</span>
+        <button id="nextp" title="下一頁" aria-label="下一頁" ${S.cur < S.pages.length - 1 ? '' : 'disabled'} class="${hi(1).trim()}">›</button>
+        <button id="add" title="新增一頁" class="${hi(1).trim()}">＋</button>
+        <span class="grow"></span>
+        <button id="org" class="go${hi(2)}">整理</button>
+        <button title="收起（Esc）" aria-label="收起" disabled>✕</button>
+        ${S.menu ? `<div class="menu"><button id="orgOne">整理這一頁</button><button id="orgAll">整理全部（${S.pages.filter((x) => x.text.trim()).length} 頁）</button></div>` : ''}
+      </div>
+      <textarea id="txt" aria-label="隨手記內容" placeholder="想到什麼就寫，Ctrl+V 可貼圖"></textarea>
+      ${p.img ? `<img src="${SHOT}" alt="貼上的截圖">` : ''}
+      <div class="foot">已自動儲存</div>
+    </div></div>`;
+  $('txt').value = p.text;
+  $('txt').oninput = (e) => (p.text = e.target.value);
+  $('prev').onclick = () => { S.cur--; render(); };
+  $('nextp').onclick = () => { S.cur++; render(); };
+  $('add').onclick = () => { S.pages.push({ id: 'p' + Date.now(), text: '' }); S.cur = S.pages.length - 1; if (S.step < 1) S.step = 1; render(); $('txt').focus(); };
+  $('org').onclick = () => { S.menu = !S.menu; if (S.step < 2) S.step = 2; render(); };
+  if (S.menu) { $('orgOne').onclick = () => startOrganize('one'); $('orgAll').onclick = () => startOrganize('all'); }
+}
+
+function renderPreview() {
+  const r = S.results[S.rcur];
+  const many = S.results.length > 1;
+  $('screen').innerHTML = `<div class="win">
+    <div class="winbar">
+      ${many ? `<div class="chips">${S.results.map((x, i) => `<button class="chip ${i === S.rcur ? 'on' : ''}" data-i="${i}">${esc(x.title)}</button>`).join('')}</div>` : ''}
+      <label>歸到 <select id="topicSel">${TOPIC_CHOICES.map((t) => `<option ${t === r.title ? 'selected' : ''}>${t}</option>`).join('')}${TOPIC_CHOICES.includes(r.title) ? '' : `<option selected>${esc(r.title)}</option>`}</select></label>
+      <span style="color:var(--muted);font-size:12.5px">${r.isNew ? '新主題' : '併入現有筆記'}・${r.cat}</span>
+      <span class="grow"></span>
+      <label style="font-size:12.5px;color:var(--muted)">整理方式 <select id="lvl"><option>只排版歸類</option><option selected>修正語句</option><option>濃縮改寫</option><option>可自行補充</option><option>自訂</option></select></label>
+    </div>
+    <div class="winbody"><div class="paper"><div class="note marks" contenteditable="true" spellcheck="false"><h1 contenteditable="false">${esc(r.title)}</h1>${r.html}</div></div></div>
+    <div class="winfoot">
+      <span class="msg" id="pmsg">綠色是這次新增的內容，可以直接點進去改。</span>
+      <button id="cancel">取消，回便利貼</button>
+      <button class="primary" id="save">${many ? `全部存檔（${S.results.length} 份）` : '存檔'}</button>
+    </div></div>`;
+  const ed = document.querySelector('.note');
+  ed.querySelector('h1').remove(); // 標題由上方下拉決定，內文區只放內容
+  ed.insertAdjacentHTML('beforebegin', `<div class="note"><h1>${esc(r.title)}</h1></div>`);
+  ed.addEventListener('paste', (e) => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')); });
+  document.querySelectorAll('.chip').forEach((c) => (c.onclick = () => { r.html = ed.innerHTML; S.rcur = +c.dataset.i; render(); }));
+  $('topicSel').onchange = (e) => { r.html = ed.innerHTML; r.title = e.target.value.replace('＋ 建立新主題', '新主題'); r.isNew = !['VPN 連線問題'].includes(r.title); render(); $('pmsg').textContent = '已改主題。正式版會把內容重新併入那份筆記。'; };
+  $('lvl').onchange = () => ($('pmsg').textContent = '正式版會用新的方式重新整理一次。樣張內容是固定的，所以畫面不會變。');
+  $('cancel').onclick = () => { S.results = []; S.step = 2; render(); };
+  $('save').onclick = () => save();
+}
+
+function renderNotebook() {
+  const cur = S.saved[0];
+  const all = [{ cat: 'IT 環境', title: 'VPN 連線問題' }, { cat: '會議', title: '週會記錄' }, ...S.saved.filter((s) => s.title !== 'VPN 連線問題').map((s) => ({ cat: s.cat, title: s.title }))];
+  const cats = [...new Set(all.map((a) => a.cat))];
+  $('screen').innerHTML = `<div class="win">
+    <div class="winbar"><b>筆記本</b><span class="done">已存檔：${S.saved.map((s) => esc(s.title)).join('、')}</span><span class="grow"></span><button id="undo">復原這次整理</button></div>
+    <div class="winbody">
+      <div class="side">${cats.map((c) => `<small>${c}</small>` + all.filter((a) => a.cat === c).map((a) => `<div class="${a.title === cur.title ? 'on' : ''}">${esc(a.title)}</div>`).join('')).join('')}</div>
+      <div class="paper"><div class="note"><h1>${esc(cur.title)}</h1>${cur.html}</div></div>
+    </div>
+    <div class="winfoot"><span class="msg">便利貼剩 ${S.pages.filter((p) => p.text.trim()).length} 頁還沒整理。整理過的頁面已清掉，原文留底。</span><button id="back">回便利貼</button></div></div>`;
+  $('undo').onclick = () => { S.pages = [...S.saved.map((s) => s.page), ...S.pages.filter((p) => p.text.trim())]; S.saved = []; S.results = []; S.cur = 0; S.step = 2; render(); };
+  $('back').onclick = () => { S.results = []; S.saved = []; S.step = 0; render(); };
+}
+
+function render() {
+  renderSteps();
+  if (S.step <= 2) renderDesk();
+  else if (S.step === 3) renderPreview();
+  else renderNotebook();
+}
+$('btnNext').onclick = () => go(S.step + 1);
+$('btnRestart').onclick = restart;
+restart();
+</script>
+</body>
+</html>

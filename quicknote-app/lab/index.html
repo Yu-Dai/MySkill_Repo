@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuickNote Lab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&display=swap" rel="stylesheet">
+<style>
+/* 版面：上方分頁；「整理預覽」三欄（隨手記 → 主題 → 可編輯預覽）；「元件與風格」兩欄（筆記 / 儲存內容） */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f3f5f8, #13171c);
+  --surface: light-dark(#ffffff, #1b2027);
+  --line: light-dark(#dbe1e8, #2d353f);
+  --text: light-dark(#1c2530, #e4e9ef);
+  --muted: light-dark(#64707d, #94a1ae);
+  --accent: light-dark(#0f6e84, #5cc4d8);
+  --accent-soft: light-dark(#e1f0f4, #17353f);
+  --on-accent: light-dark(#ffffff, #0c1a1f);
+  --sticky: light-dark(#fff1a8, #4b4420);
+  --sticky-ink: light-dark(#3d3208, #f4e8a8);
+  --new: light-dark(#1b8a4b, #5fd38d);
+  --new-soft: light-dark(#e8f6ee, #15301f);
+  --warn: light-dark(#b45309, #f0b35a);
+  --warn-soft: light-dark(#fdf1e2, #38280f);
+  --ai: light-dark(#6541c0, #b7a2f2);
+  --ai-soft: light-dark(#f0ebfb, #29223f);
+  --code-bg: light-dark(#edf0f4, #252c35);
+  --font-body: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif;
+  --font-serif: "Noto Serif TC", "PMingLiU", serif;
+  --font-mono: "IBM Plex Mono", Consolas, monospace;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--text); font-family: var(--font-body); font-size: 14px; line-height: 1.6; display: flex; flex-direction: column; }
+button, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 4px 11px; }
+button:hover { border-color: var(--accent); }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 500; }
+select, textarea { border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 4px 6px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+header.top { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 10px 20px; background: var(--surface); border-bottom: 1px solid var(--line); }
+header.top h1 { font-size: 16px; margin: 0; }
+header.top p { margin: 0; color: var(--muted); font-size: 12.5px; flex: 1; min-width: 200px; }
+.tabs { display: flex; gap: 4px; }
+.tabs a { padding: 5px 12px; border-radius: 6px; text-decoration: none; color: var(--muted); font-weight: 500; }
+.tabs a.on { background: var(--accent-soft); color: var(--accent); }
+
+main { flex: 1; min-height: 0; display: none; gap: 14px; padding: 14px 20px; }
+main.on { display: grid; }
+#preview { grid-template-columns: minmax(230px, 280px) minmax(210px, 250px) minmax(0, 1fr); }
+#components { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+.col { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.col > h2 { margin: 0; padding: 10px 14px; font-size: 13px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline; gap: 8px; }
+.col > h2 small { color: var(--muted); font-weight: 400; }
+.col .body { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.hint { color: var(--muted); font-size: 12.5px; margin: 0; }
+
+/* 隨手記 */
+.entry { background: var(--sticky); color: var(--sticky-ink); border-radius: 4px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.entry time { font-size: 11.5px; opacity: .75; }
+.entry .raw { white-space: pre-wrap; overflow-wrap: anywhere; }
+.entry img { max-width: 100%; border-radius: 3px; display: block; }
+.entry label { font-size: 11.5px; display: flex; align-items: center; gap: 6px; }
+.entry select { flex: 1; min-width: 0; padding: 2px 4px; font-size: 12px; }
+
+/* 主題清單 */
+.topic { border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; cursor: pointer; }
+.topic.sel { border-color: var(--accent); background: var(--accent-soft); }
+.topic input { margin-top: 5px; }
+.topic b { overflow-wrap: anywhere; }
+.topic small { grid-column: 2; color: var(--muted); }
+.pill { display: inline-block; font-size: 11px; border-radius: 9px; padding: 0 7px; background: var(--new-soft); color: var(--new); font-weight: 500; }
+.pill.old { background: var(--code-bg); color: var(--muted); }
+.levels { display: flex; flex-direction: column; gap: 3px; border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; }
+.levels label { display: flex; gap: 7px; align-items: baseline; }
+.levels small { color: var(--muted); }
+#customPrompt { width: 100%; min-height: 64px; resize: vertical; font-size: 12.5px; }
+
+/* 編輯器 */
+.toolbar { display: flex; flex-wrap: wrap; gap: 4px; padding: 7px 10px; border-bottom: 1px solid var(--line); align-items: center; }
+.toolbar button { padding: 2px 8px; font-size: 12.5px; }
+.toolbar .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 3px; }
+.toolbar .right { margin-left: auto; display: flex; gap: 10px; align-items: center; font-size: 12.5px; color: var(--muted); }
+.notice { margin: 0; padding: 6px 14px; font-size: 12.5px; background: var(--warn-soft); color: var(--warn); }
+.notice:empty { display: none; }
+.footer { display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-top: 1px solid var(--line); }
+.footer .msg { flex: 1; color: var(--muted); font-size: 12.5px; }
+.footer .msg.ok { color: var(--new); font-weight: 500; }
+.scroll { flex: 1; overflow-y: auto; padding: 18px 26px 40px; }
+
+/* ===== 筆記元件：AI 只能使用這些標籤與 class，外觀全部由這裡決定 ===== */
+.note { max-width: 46em; margin: 0 auto; font-size: 15px; line-height: 1.8; outline: none; overflow-wrap: anywhere; --n-accent: var(--accent); --n-accent-soft: var(--accent-soft); }
+.note > * { margin: 0 0 12px; }
+.note h2 { font-size: 19px; margin-top: 26px; padding-bottom: 4px; border-bottom: 1px solid var(--line); text-wrap: balance; }
+.note h2:first-child { margin-top: 0; }
+.note h3 { font-size: 16px; margin-top: 18px; }
+.note ul, .note ol { padding-left: 1.6em; }
+.note li { margin: 2px 0; }
+.note ul.todo { list-style: none; padding-left: 0; }
+.note ul.todo li { position: relative; padding-left: 28px; }
+.note ul.todo li::before { content: ""; position: absolute; left: 3px; top: .42em; width: 15px; height: 15px; border: 1.5px solid var(--muted); border-radius: 4px; cursor: pointer; }
+.note ul.todo li.done { color: var(--muted); text-decoration: line-through; }
+.note ul.todo li.done::before { background: var(--n-accent); border-color: var(--n-accent); box-shadow: inset 0 0 0 2px var(--surface); }
+.note code { font-family: var(--font-mono); font-size: .9em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+.note pre { background: var(--code-bg); border-radius: 8px; padding: 10px 14px; overflow-x: auto; line-height: 1.55; border-left: 3px solid var(--n-accent); }
+.note pre code { background: none; padding: 0; }
+.note mark { background: light-dark(#fff3a3, #6b5d14); color: inherit; padding: 0 2px; border-radius: 2px; }
+.note table { border-collapse: collapse; display: block; overflow-x: auto; font-variant-numeric: tabular-nums; }
+.note th, .note td { border: 1px solid var(--line); padding: 4px 11px; text-align: left; }
+.note th { background: var(--code-bg); font-weight: 500; }
+.note img { max-width: 100%; border: 1px solid var(--line); border-radius: 6px; display: block; }
+.note figure figcaption { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
+.note aside.callout { border-radius: 8px; padding: 9px 14px 9px 14px; border-left: 4px solid var(--n-accent); background: var(--n-accent-soft); }
+.note aside.callout::before { display: block; font-size: 12px; font-weight: 700; letter-spacing: .05em; color: var(--n-accent); content: "提示"; }
+.note aside.callout > * { margin: 0; }
+.note aside.callout.warn { border-color: var(--warn); background: var(--warn-soft); }
+.note aside.callout.warn::before { content: "注意"; color: var(--warn); }
+.note aside.callout.key { border-color: var(--new); background: var(--new-soft); }
+.note aside.callout.key::before { content: "結論"; color: var(--new); }
+.note aside.callout.ai { border-color: var(--ai); background: var(--ai-soft); border-left-style: dashed; }
+.note aside.callout.ai::before { content: "AI 補充（非你記錄的內容）"; color: var(--ai); }
+.note details { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
+.note details summary { cursor: pointer; font-weight: 500; }
+.note details > :not(summary) { margin: 8px 0 4px; }
+.note .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.note .cols > div { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.note .cols > div > * { margin: 0 0 4px; }
+.note .tag { display: inline-block; font-size: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; color: var(--muted); margin-right: 4px; }
+/* 預覽時的「本次新增」標記，套用後移除，不會存進筆記 */
+.marks [data-new] { box-shadow: -12px 0 0 -8px var(--new); background: var(--new-soft); border-radius: 2px; }
+.marks tr[data-new] > * { background: var(--new-soft); }
+.marks li[data-new] { box-shadow: none; }
+
+/* 風格：手帳 */
+.note.v-journal h2 { border: 0; display: table; padding: 0 6px; background: linear-gradient(transparent 55%, light-dark(#ffe27a, #6b5d14) 55%); }
+.note.v-journal aside.callout { border-left-width: 0; border-radius: 14px; }
+.note.v-journal pre { border-left: 0; border-radius: 14px; }
+/* 風格：文件 */
+.note.v-doc { counter-reset: sec; line-height: 1.75; }
+.note.v-doc h2 { font-family: var(--font-serif); font-size: 20px; border-bottom: 2px solid var(--text); counter-increment: sec; counter-reset: sub; }
+.note.v-doc h2::before { content: counter(sec) "　"; color: var(--muted); }
+.note.v-doc h3 { font-family: var(--font-serif); counter-increment: sub; }
+.note.v-doc h3::before { content: counter(sec) "." counter(sub) "　"; color: var(--muted); }
+.note.v-doc aside.callout { border-radius: 0; background: none; outline: 1px solid var(--line); outline-offset: -1px; }
+
+.source { font-family: var(--font-mono); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.rules { margin: 0; padding-left: 1.3em; font-size: 13px; }
+.rules li { margin: 3px 0; }
+
+@media (max-width: 900px) {
+  html, body { height: auto; }
+  main.on { display: flex; flex-direction: column; }
+  .col .body, .scroll { overflow: visible; }
+  .scroll { padding: 14px 16px 28px; }
+}
+@media (prefers-reduced-motion: no-preference) { .topic, button { transition: border-color .12s, background .12s; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>QuickNote Lab</h1>
+  <nav class="tabs">
+    <a href="#preview" data-tab="preview">整理預覽</a>
+    <a href="#components" data-tab="components">元件與風格</a>
+  </nav>
+  <p>討論用樣張：內容是固定的範例，不會呼叫 AI，也不會存檔。</p>
+</header>
+
+<main id="preview">
+  <section class="col">
+    <h2>待整理的隨手記 <small id="entryCount"></small></h2>
+    <div class="body" id="entries"></div>
+  </section>
+
+  <section class="col">
+    <h2>AI 建議的歸檔</h2>
+    <div class="body">
+      <p class="hint">勾選要套用的主題，點一下看預覽。</p>
+      <div id="topics" style="display:flex;flex-direction:column;gap:8px"></div>
+      <div class="levels" role="radiogroup" aria-label="整理等級">
+        <b>整理等級</b>
+        <label><input type="radio" name="level" id="lv1" value="1"><span>只排版歸類 <small>原字不改</small></span></label>
+        <label><input type="radio" name="level" id="lv2" value="2"><span>修正語句 <small>錯字、通順</small></span></label>
+        <label><input type="radio" name="level" id="lv3" value="3"><span>濃縮改寫 <small>合併、精簡</small></span></label>
+        <label><input type="radio" name="level" id="lv4" value="4"><span>可自行補充 <small>AI 內容另外標示</small></span></label>
+        <label><input type="radio" name="level" id="lv5" value="5"><span>自訂 Prompt</span></label>
+        <textarea id="customPrompt" hidden aria-label="自訂整理 Prompt">整理成會議紀錄格式：先列結論，再列待辦與負責人。</textarea>
+      </div>
+    </div>
+  </section>
+
+  <section class="col">
+    <h2><span id="pvTitle"></span> <small id="pvMeta"></small></h2>
+    <div class="toolbar" id="tb1"></div>
+    <p class="notice" id="notice"></p>
+    <div class="scroll"><div class="note marks" id="pvNote" contenteditable="true" spellcheck="false"></div></div>
+    <div class="footer">
+      <span class="msg" id="applyMsg">綠色標記是這次新增的內容。可以直接點進去修改。</span>
+      <button id="btnReset">重置樣張</button>
+      <button class="primary" id="btnApply">套用</button>
+    </div>
+  </section>
+</main>
+
+<main id="components">
+  <section class="col">
+    <h2>筆記元件樣張 <small>直接點進去打字試試</small></h2>
+    <div class="toolbar" id="tb2"></div>
+    <div class="scroll"><div class="note" id="cmpNote" contenteditable="true" spellcheck="false"></div></div>
+  </section>
+  <section class="col">
+    <h2>實際儲存的內容 <small>隨編輯即時更新</small></h2>
+    <div class="body">
+      <ul class="rules">
+        <li>AI 與編輯器都只能產生這組標籤與 class，其他一律在存檔前濾掉。</li>
+        <li>沒有行內樣式、沒有 script；外觀完全由 App 的樣式表決定，所以可以整批換風格。</li>
+        <li>你只會碰到內容。結構靠上方按鈕切換，貼上的東西一律轉成純文字。</li>
+      </ul>
+      <pre class="source" id="source"></pre>
+    </div>
+  </section>
+</main>
+
+<script>
+const N = ' data-new="1"';
+const SHOT = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="420" height="150" font-family="Segoe UI,sans-serif">' +
+  '<rect width="420" height="150" fill="#f4f5f7"/><rect width="420" height="30" fill="#2b5c8a"/>' +
+  '<text x="12" y="20" fill="#fff" font-size="13">GlobalProtect</text>' +
+  '<circle cx="46" cy="88" r="20" fill="#c9433a"/><text x="39" y="95" fill="#fff" font-size="22">!</text>' +
+  '<text x="80" y="80" font-size="14" fill="#222">Not Connected</text>' +
+  '<text x="80" y="102" font-size="12" fill="#666">Gateway vpn.example.com: connection failed</text></svg>');
+const fig = (attr = '') => `<figure${attr}><img src="${SHOT}" alt="GlobalProtect 顯示未連線的截圖"><figcaption>GlobalProtect 連線失敗畫面</figcaption></figure>`;
+
+const ENTRIES = [
+  { id: 'e1', time: '09:12', text: 'vpn又連不上 重開gp就好了 第2次了', topic: 'vpn' },
+  { id: 'e2', time: '09:40', text: '還是不行的話 ipconfig /flushdns  阿明說的\nlog在 C:\\Logs\\gp.log', img: true, topic: 'vpn' },
+  { id: 'e3', time: '10:30', text: 'Q1報表 12/20前交  要有各區營收比較 北中南', topic: 'q1' },
+  { id: 'e4', time: '11:05', text: '報表資料來源問Amy 她說用新的BI不要用舊excel', topic: 'q1' },
+  { id: 'e5', time: '14:20', text: 'jira 要連vpn才能進 公司wifi也一樣', topic: 'vpn' },
+];
+
+const OLD_STEP = '<li>確認 GlobalProtect 已登入</li>';
+const OLD_ROW = '<tr><td>Portal</td><td><code>vpn.example.com</code></td></tr>';
+const table = (rows) => `<table><thead><tr><th>項目</th><th>位置</th></tr></thead><tbody>${OLD_ROW}${rows}</tbody></table>`;
+
+const TOPICS = [
+  { id: 'vpn', title: 'VPN 連線問題', category: 'IT 環境', isNew: false, variants: {
+    1: `<h2>排除步驟</h2><ol>${OLD_STEP}<li${N}>vpn又連不上 重開gp就好了 第2次了</li><li${N}>還是不行的話 ipconfig /flushdns  阿明說的</li></ol>${fig(N)}
+        <h2>相關位置</h2>${table(`<tr${N}><td>log</td><td>C:\\Logs\\gp.log</td></tr>`)}
+        <h2${N}>需要 VPN 的服務</h2><ul${N}><li>jira 要連vpn才能進 公司wifi也一樣</li></ul>`,
+    2: `<h2>排除步驟</h2><ol>${OLD_STEP}<li${N}>VPN 連不上時，重開 GlobalProtect 即可（已發生第 2 次）。</li><li${N}>仍無法連線時，執行 <code>ipconfig /flushdns</code>（阿明提供）。</li></ol>${fig(N)}
+        <h2>相關位置</h2>${table(`<tr${N}><td>記錄檔</td><td><code>C:\\Logs\\gp.log</code></td></tr>`)}
+        <h2${N}>需要 VPN 的服務</h2><ul${N}><li>Jira 需連上 VPN 才能進入，使用公司 Wi-Fi 時也一樣。</li></ul>`,
+    3: `<aside class="callout key"${N}><p>連不上時重開 GlobalProtect 即可，已發生 2 次。</p></aside>
+        <h2>排除步驟</h2><ol>${OLD_STEP}<li${N}>重開 GlobalProtect</li><li${N}>清除 DNS 快取（阿明提供）</li></ol><pre${N}><code>ipconfig /flushdns</code></pre>${fig(N)}
+        <h2>相關位置</h2>${table(`<tr${N}><td>記錄檔</td><td><code>C:\\Logs\\gp.log</code></td></tr>`)}
+        <h2${N}>需要 VPN 的服務</h2><ul${N}><li>Jira（公司 Wi-Fi 也需要）</li></ul>`,
+    4: `<aside class="callout key"${N}><p>連不上時重開 GlobalProtect 即可，已發生 2 次。</p></aside>
+        <h2>排除步驟</h2><ol>${OLD_STEP}<li${N}>重開 GlobalProtect</li><li${N}>清除 DNS 快取（阿明提供）</li></ol><pre${N}><code>ipconfig /flushdns</code></pre>
+        <aside class="callout ai"${N}><p><code>ipconfig /flushdns</code> 會清掉本機記住的網域對應，讓電腦重新查詢 VPN 閘道位址。同樣問題反覆發生時，可以對照記錄檔裡斷線當下的時間點。</p></aside>${fig(N)}
+        <h2>相關位置</h2>${table(`<tr${N}><td>記錄檔</td><td><code>C:\\Logs\\gp.log</code></td></tr>`)}
+        <h2${N}>需要 VPN 的服務</h2><ul${N}><li>Jira（公司 Wi-Fi 也需要）</li></ul>`,
+  } },
+  { id: 'q1', title: 'Q1 營收報表', category: '專案', isNew: true, variants: {
+    1: `<h2${N}>需求</h2><ul${N}><li>Q1報表 12/20前交  要有各區營收比較 北中南</li><li>報表資料來源問Amy 她說用新的BI不要用舊excel</li></ul>`,
+    2: `<h2${N}>需求</h2><ul${N}><li>Q1 報表於 12/20 前繳交，需包含各區（北、中、南）營收比較。</li><li>資料來源已詢問 Amy：使用新的 BI，不要用舊的 Excel。</li></ul>`,
+    3: `<h2${N}>時程</h2><ul class="todo"${N}><li>12/20 前繳交 Q1 報表</li></ul><h2${N}>內容</h2><ul${N}><li>各區營收比較：北、中、南</li></ul><h2${N}>資料來源</h2><ul${N}><li>使用新的 BI（Amy 確認），不用舊 Excel</li></ul>`,
+    4: `<h2${N}>時程</h2><ul class="todo"${N}><li>12/20 前繳交 Q1 報表</li></ul><h2${N}>內容</h2><ul${N}><li>各區營收比較：北、中、南</li></ul><h2${N}>資料來源</h2><ul${N}><li>使用新的 BI（Amy 確認），不用舊 Excel</li></ul>
+        <aside class="callout ai"${N}><p>筆記裡沒有提到比較的基準（去年同期或上一季），製作前可能需要先確認。</p></aside>`,
+  } },
+];
+
+const SAMPLE = `<h2>文字與清單</h2>
+<p>一般段落。可以有<strong>粗體</strong>、<mark>螢光標記</mark>、行內程式碼 <code>git status</code>，還有標籤 <span class="tag">vpn</span><span class="tag">網路</span></p>
+<ul><li>項目清單</li><li>第二項</li></ul>
+<ul class="todo"><li class="done">已完成的待辦（點左邊方框切換）</li><li>12/20 前繳交 Q1 報表</li></ul>
+<h2>重點框</h2>
+<aside class="callout"><p>提示：補充說明或小技巧。</p></aside>
+<aside class="callout warn"><p>注意：容易踩到的坑。</p></aside>
+<aside class="callout key"><p>結論：這一段最重要的一句話。</p></aside>
+<aside class="callout ai"><p>等級四才會出現。AI 自己加的內容一律放在這種框裡，跟你記的事實分開。</p></aside>
+<h2>程式碼、表格、圖片</h2>
+<pre><code>ipconfig /flushdns
+ping vpn.example.com</code></pre>
+<table><thead><tr><th>項目</th><th>位置</th></tr></thead><tbody><tr><td>Portal</td><td><code>vpn.example.com</code></td></tr><tr><td>記錄檔</td><td><code>C:\\Logs\\gp.log</code></td></tr></tbody></table>
+${fig()}
+<h2>收合與並排</h2>
+<details><summary>完整錯誤訊息（點開）</summary><p>Gateway vpn.example.com: connection failed. Error 10060.</p></details>
+<div class="cols"><div><h3>方案 A</h3><p>沿用舊 Excel，快但要人工對帳。</p></div><div><h3>方案 B</h3><p>改用新 BI，資料一致。</p></div></div>`;
+
+const $ = (id) => document.getElementById(id);
+const state = { level: 2, topic: 'vpn', include: { vpn: true, q1: true }, assign: {}, edited: {}, applied: false };
+const reset = () => {
+  Object.assign(state, { level: 2, topic: 'vpn', include: { vpn: true, q1: true }, edited: {}, applied: false });
+  ENTRIES.forEach((e) => (state.assign[e.id] = e.topic));
+};
+
+// ---------- 存檔前的過濾：只留允許的標籤、class、屬性 ----------
+const ALLOWED = { H2: [], H3: [], P: [], UL: ['todo'], OL: [], LI: ['done'], TABLE: [], THEAD: [], TBODY: [], TR: [], TH: [], TD: [], PRE: [], CODE: [], STRONG: [], EM: [], MARK: [], BR: [], FIGURE: [], FIGCAPTION: [], IMG: [], A: [], DETAILS: [], SUMMARY: [], ASIDE: ['callout', 'warn', 'key', 'ai'], DIV: ['cols'], SPAN: ['tag'] };
+const ATTRS = { IMG: ['src', 'alt'], A: ['href'] };
+function sanitize(html) {
+  const box = document.createElement('div');
+  box.innerHTML = html;
+  const walk = (node) => {
+    for (const el of [...node.children]) {
+      if (el.tagName === 'B') { const s = document.createElement('strong'); s.append(...el.childNodes); el.replaceWith(s); walk(s); continue; }
+      walk(el);
+      const classes = ALLOWED[el.tagName];
+      const isPlainDiv = el.tagName === 'DIV' && !el.classList.contains('cols') && !el.parentElement.classList.contains('cols');
+      if (!classes || el.tagName === 'SPAN' && !el.classList.contains('tag') || isPlainDiv) { el.replaceWith(...el.childNodes); continue; }
+      const keep = [...el.classList].filter((c) => classes.includes(c));
+      for (const a of [...el.attributes]) if (!(ATTRS[el.tagName] || []).includes(a.name)) el.removeAttribute(a.name);
+      if (keep.length) el.className = keep.join(' ');
+    }
+  };
+  walk(box);
+  return [...box.childNodes].map((n) => (n.outerHTML || n.textContent.trim())).filter(Boolean).join('\n');
+}
+
+// ---------- 編輯器：使用者只改內容，結構由按鈕切換 ----------
+function topBlock(ed) {
+  let n = getSelection().anchorNode;
+  if (!n || !ed.contains(n) || n === ed) return null;
+  while (n.parentNode !== ed) n = n.parentNode;
+  return n;
+}
+function wrapInline(ed, tag) {
+  const sel = getSelection();
+  if (!sel.rangeCount || !ed.contains(sel.anchorNode)) return;
+  const inside = (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement).closest(tag);
+  if (inside && ed.contains(inside)) return inside.replaceWith(...inside.childNodes);
+  if (sel.isCollapsed) return;
+  try { sel.getRangeAt(0).surroundContents(document.createElement(tag)); } catch { /* 選取範圍跨區塊時不處理 */ }
+}
+function setBlock(ed, type) {
+  ed.focus();
+  const b = topBlock(ed);
+  if (type === 'bold') return document.execCommand('bold');
+  if (type === 'mark' || type === 'code') return wrapInline(ed, type);
+  if (!b) return;
+  const callout = b.nodeType === 1 && b.matches('aside.callout') ? b : null;
+  if (['tip', 'warn', 'key'].includes(type)) {
+    const cls = 'callout' + (type === 'tip' ? '' : ' ' + type);
+    if (callout) return void (callout.className = cls);
+    const aside = document.createElement('aside');
+    aside.className = cls;
+    b.replaceWith(aside);
+    if (b.nodeType === 3 || !/^(P|UL|OL)$/.test(b.tagName)) { const p = document.createElement('p'); p.textContent = b.textContent; aside.append(p); } else aside.append(b);
+    return;
+  }
+  if (type === 'p' && callout) return callout.replaceWith(...callout.childNodes);
+  if (type === 'pre') { const pre = document.createElement('pre'); const c = document.createElement('code'); c.textContent = b.textContent; pre.append(c); return b.replaceWith(pre); }
+  if (type === 'ul' || type === 'todo') {
+    const cur = (getSelection().anchorNode.parentElement || ed).closest('ul');
+    if (!cur) document.execCommand('insertUnorderedList');
+    const ul = (getSelection().anchorNode.parentElement || ed).closest('ul');
+    if (ul) ul.classList.toggle('todo', type === 'todo');
+    return;
+  }
+  if (type === 'ol') return document.execCommand('insertOrderedList');
+  document.execCommand('formatBlock', false, type);
+}
+const TOOLS = [['p', '內文'], ['h2', '小節'], ['h3', '子小節'], '|', ['ul', '清單'], ['ol', '編號'], ['todo', '待辦'], '|', ['tip', '提示框'], ['warn', '注意框'], ['key', '結論框'], ['pre', '程式碼'], '|', ['bold', '粗體'], ['mark', '螢光'], ['code', '行內碼']];
+function mountEditor(ed, bar, onChange, extra) {
+  for (const t of TOOLS) {
+    if (t === '|') { bar.append(Object.assign(document.createElement('span'), { className: 'sep' })); continue; }
+    const btn = Object.assign(document.createElement('button'), { textContent: t[1], type: 'button' });
+    btn.onmousedown = (e) => e.preventDefault(); // 保留筆記裡的選取範圍
+    btn.onclick = () => { setBlock(ed, t[0]); onChange(); };
+    bar.append(btn);
+  }
+  if (extra) bar.append(extra);
+  ed.addEventListener('input', onChange);
+  ed.addEventListener('paste', (e) => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')); });
+  ed.addEventListener('click', (e) => {
+    const li = e.target.closest('ul.todo > li');
+    if (li && e.clientX < li.getBoundingClientRect().left + 26) { li.classList.toggle('done'); onChange(); }
+  });
+}
+
+// ---------- 整理預覽 ----------
+const topicOf = (id) => TOPICS.find((t) => t.id === id);
+const countFor = (id) => ENTRIES.filter((e) => state.assign[e.id] === id).length;
+const variant = (t) => t.variants[Math.min(state.level, 4)] || t.variants[2];
+
+function renderEntries() {
+  const box = $('entries');
+  box.textContent = '';
+  for (const e of ENTRIES) {
+    const d = document.createElement('div');
+    d.className = 'entry';
+    d.innerHTML = `<time>12/5 ${e.time}</time><div class="raw"></div>${e.img ? `<img src="${SHOT}" alt="貼上的截圖">` : ''}
+      <label>歸到 <select id="as-${e.id}" aria-label="歸到哪個主題">${TOPICS.map((t) => `<option value="${t.id}">${t.title}</option>`).join('')}<option value="">先不整理</option></select></label>`;
+    d.querySelector('.raw').textContent = e.text;
+    const sel = d.querySelector('select');
+    sel.value = state.assign[e.id];
+    sel.disabled = state.applied;
+    sel.onchange = () => {
+      state.assign[e.id] = sel.value;
+      $('notice').textContent = '歸檔已調整。正式版會在這時重新產生受影響主題的預覽；樣張內容是固定的，所以畫面不會變。';
+      renderTopics();
+    };
+    box.append(d);
+  }
+  $('entryCount').textContent = `${ENTRIES.length} 則`;
+}
+
+function renderTopics() {
+  const box = $('topics');
+  box.textContent = '';
+  for (const t of TOPICS) {
+    const n = countFor(t.id);
+    const d = document.createElement('label');
+    d.className = 'topic' + (t.id === state.topic ? ' sel' : '');
+    d.innerHTML = `<input type="checkbox" id="inc-${t.id}" ${state.include[t.id] && n ? 'checked' : ''} ${n && !state.applied ? '' : 'disabled'}>
+      <b>${t.title}</b><small><span class="pill ${t.isNew ? '' : 'old'}">${t.isNew ? '新主題' : '併入現有'}</span> ${t.category}・${n} 則</small>`;
+    d.querySelector('input').onchange = (e) => { state.include[t.id] = e.target.checked; updateApply(); };
+    d.onclick = () => { if (state.topic !== t.id) { saveEdit(); state.topic = t.id; renderTopics(); renderPreview(); } };
+    box.append(d);
+  }
+  updateApply();
+}
+
+function updateApply() {
+  const n = TOPICS.filter((t) => state.include[t.id] && countFor(t.id)).length;
+  $('btnApply').textContent = state.applied ? '已套用' : `套用 ${n} 個主題`;
+  $('btnApply').disabled = state.applied || !n;
+}
+
+function saveEdit() { if (state.dirty) state.edited[state.topic] = $('pvNote').innerHTML; state.dirty = false; }
+
+function renderPreview() {
+  const t = topicOf(state.topic);
+  $('pvTitle').textContent = t.title;
+  $('pvMeta').textContent = t.isNew ? '新主題，全部是新內容' : '現有筆記＋本次新增';
+  $('pvNote').innerHTML = state.edited[t.id] || variant(t);
+  state.dirty = false;
+}
+
+function setLevel(lv) {
+  const hadEdits = Object.keys(state.edited).length || state.dirty;
+  state.level = lv;
+  state.edited = {};
+  $('customPrompt').hidden = lv !== 5;
+  $('notice').textContent = lv === 5 ? '自訂 Prompt 會取代內建規則。樣張不會真的呼叫 AI，這裡先顯示「修正語句」的結果。'
+    : hadEdits ? '已依新的等級重新產生，剛才手動修改的內容被捨棄了。正式版會先問你。' : '';
+  renderPreview();
+}
+
+function init() {
+  reset();
+  $('lv' + state.level).checked = true;
+  $('customPrompt').hidden = true;
+  $('notice').textContent = '';
+  $('pvNote').classList.add('marks');
+  $('pvNote').contentEditable = 'true';
+  $('applyMsg').className = 'msg';
+  $('applyMsg').textContent = '綠色標記是這次新增的內容。可以直接點進去修改。';
+  renderEntries(); renderTopics(); renderPreview();
+}
+
+const marksToggle = document.createElement('label');
+marksToggle.className = 'right';
+marksToggle.innerHTML = '<span><input type="checkbox" id="showMarks" checked> 標示新增內容</span>';
+mountEditor($('pvNote'), $('tb1'), () => (state.dirty = true), marksToggle);
+$('showMarks').onchange = (e) => $('pvNote').classList.toggle('marks', e.target.checked);
+document.querySelectorAll('input[name=level]').forEach((r) => (r.onchange = () => setLevel(+r.value)));
+$('btnReset').onclick = init;
+$('btnApply').onclick = () => {
+  saveEdit();
+  state.applied = true;
+  const names = TOPICS.filter((t) => state.include[t.id] && countFor(t.id)).map((t) => t.title);
+  $('pvNote').classList.remove('marks');
+  $('applyMsg').className = 'msg ok';
+  $('applyMsg').textContent = `已寫入：${names.join('、')}。原始隨手記會留底，可以復原。`;
+  renderEntries(); renderTopics();
+};
+
+// ---------- 元件與風格 ----------
+const styleSel = document.createElement('label');
+styleSel.className = 'right';
+styleSel.innerHTML = '風格 <select id="noteStyle"><option value="">清爽</option><option value="v-journal">手帳</option><option value="v-doc">文件</option></select>';
+const showSource = () => ($('source').textContent = sanitize($('cmpNote').innerHTML).replace(/src="data:[^"]+"/g, 'src="assets/20261205-0940.png"'));
+mountEditor($('cmpNote'), $('tb2'), showSource, styleSel);
+$('cmpNote').innerHTML = SAMPLE;
+$('noteStyle').onchange = (e) => { $('cmpNote').className = 'note ' + e.target.value; $('pvNote').className = 'note ' + e.target.value + ($('showMarks').checked && !state.applied ? ' marks' : ''); };
+showSource();
+
+function route() {
+  const tab = location.hash === '#components' ? 'components' : 'preview';
+  document.querySelectorAll('main').forEach((m) => m.classList.toggle('on', m.id === tab));
+  document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
+}
+addEventListener('hashchange', route);
+route();
+init();
+</script>
+</body>
+</html>

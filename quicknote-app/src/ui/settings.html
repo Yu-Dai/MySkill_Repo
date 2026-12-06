@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self'">
+<title>QuickNote 設定</title>
+<link rel="stylesheet" href="assets/sam-brand.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body class="settings">
+  <header class="settings-head"><img class="logo" src="assets/logo.png" alt=""><span>設定</span></header>
+  <main class="settings-body">
+    <h2>AI 連線</h2>
+    <div class="field"><label class="label" for="apiBase">API 網址</label><input class="input" id="apiBase" spellcheck="false" placeholder="https://你的公司網域/v1"><span class="hint">OpenAI 相容格式，填到 /v1 為止。</span></div>
+    <div class="field"><label class="label" for="model">模型名稱</label><input class="input" id="model" spellcheck="false" placeholder="公司提供的模型 ID"></div>
+    <div class="field"><label class="label" for="apiKey">API Key</label><input class="input" id="apiKey" type="password" autocomplete="off"><span class="hint">用 Windows 帳號加密後存在這台電腦，不會寫進筆記資料夾。</span></div>
+    <label class="switch"><input class="switch-input" type="checkbox" id="vision"><span class="track"></span>把貼上的圖片一起送給 AI 看</label>
+
+    <h2>整理方式</h2>
+    <div class="field"><span class="label" id="lblLevel">預設的整理程度</span><div id="levelSlot"></div><span class="hint" id="levelHint"></span></div>
+    <div class="field" id="customField"><label class="label" for="customPrompt">自訂的整理要求</label><textarea class="input" id="customPrompt" rows="4" placeholder="例如：整理成會議紀錄，先列結論，再列待辦與負責人。"></textarea><span class="hint">選「自訂 Prompt」時使用。輸出格式仍由 QuickNote 控制。</span></div>
+    <label class="switch"><input class="switch-input" type="checkbox" id="skipPreview"><span class="track"></span>整理完直接存檔，不先預覽</label>
+
+    <h2>隨手記</h2>
+    <div class="field"><label class="label" for="hotkey">叫出隨手記的快捷鍵</label><input class="input" id="hotkey" spellcheck="false" placeholder="Alt+`"><span class="hint">在任何程式裡都有效。寫法例如 Alt+` 或 Ctrl+Alt+N。</span></div>
+    <label class="switch"><input class="switch-input" type="checkbox" id="autoLaunch"><span class="track"></span>開機時自動啟動</label>
+
+    <h2>筆記存放位置</h2>
+    <div class="field"><label class="label" for="dataDir">資料夾</label><div class="row"><input class="input" id="dataDir" spellcheck="false"><button class="btn" id="btnPick" type="button">選擇資料夾</button></div><span class="hint">筆記是 notes 資料夾裡的 HTML 檔，kb 資料夾有一份自動同步的 Markdown 給知識庫用。</span></div>
+  </main>
+  <footer class="settings-foot">
+    <span class="msg" id="msg" role="status"></span>
+    <button class="btn" id="btnTest" type="button">測試連線</button>
+    <button class="btn btn-primary" id="btnSave" type="button">儲存設定</button>
+  </footer>
+  <script src="common.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>

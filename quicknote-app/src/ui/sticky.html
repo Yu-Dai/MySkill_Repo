@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self'">
+<title>QuickNote</title>
+<link rel="stylesheet" href="assets/sam-brand.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body class="sticky">
+  <header class="sticky-bar">
+    <img class="logo" src="assets/logo.png" alt="">
+    <button class="iconbtn" id="btnPrev" aria-label="上一頁" data-icon="left"></button>
+    <span class="pager" id="pager" aria-live="polite"></span>
+    <button class="iconbtn" id="btnNext" aria-label="下一頁" data-icon="right"></button>
+    <button class="iconbtn" id="btnAdd" aria-label="新增一頁" data-icon="plus"></button>
+    <span class="grow"></span>
+    <button class="btn btn-primary" id="btnOrganize" aria-haspopup="menu">整理</button>
+    <button class="iconbtn" id="btnMore" aria-label="更多" aria-haspopup="menu" data-icon="more"></button>
+    <button class="iconbtn" id="btnHide" aria-label="收起" data-icon="close"></button>
+  </header>
+  <textarea class="sticky-text" id="text" aria-label="隨手記內容" placeholder="想到什麼就寫，貼圖也可以。&#10;寫完按 Esc 收起，內容會自動儲存。"></textarea>
+  <div class="thumbs" id="thumbs"></div>
+  <footer class="sticky-foot" id="foot"><span id="status"></span></footer>
+  <script src="common.js"></script>
+  <script src="sticky.js"></script>
+</body>
+</html>

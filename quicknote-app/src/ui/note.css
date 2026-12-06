@@ -1,0 +1,48 @@
+/* 筆記元件的外觀。App 內與 notes/ 裡單獨開啟的 HTML 檔都用這一份。顏色全部來自 sam-brand.css 的代號。 */
+.note { font-family: var(--font-sans); color: var(--ink); font-size: 15px; line-height: 1.8; overflow-wrap: anywhere; outline: none; }
+.note > * { margin: 0 0 14px; }
+.note h1 { font-size: 26px; line-height: 1.3; font-weight: 600; margin-bottom: 18px; text-wrap: balance; }
+.note h2 { font-size: 18px; font-weight: 600; margin-top: 30px; padding-left: 12px; border-left: 4px solid var(--blue); line-height: 1.4; }
+.note h2:first-child { margin-top: 0; }
+.note h3 { font-size: 15.5px; font-weight: 600; margin-top: 20px; }
+.note ul, .note ol { padding-left: 1.6em; }
+.note li { margin: 3px 0; }
+.note li > p { margin: 0; }
+.note ul.todo { list-style: none; padding-left: 0; }
+.note ul.todo li { position: relative; padding-left: 28px; }
+.note ul.todo li::before { content: ""; position: absolute; left: 3px; top: .45em; width: 15px; height: 15px; border: 1.5px solid var(--ink-3); border-radius: 4px; cursor: pointer; }
+.note ul.todo li.done { color: var(--ink-3); text-decoration: line-through; }
+.note ul.todo li.done::before { background: var(--blue-solid); border-color: var(--blue-solid); box-shadow: inset 0 0 0 2px var(--surface); }
+.note code { font-family: var(--font-mono); font-size: .9em; background: var(--sunken); padding: 1px 5px; border-radius: 4px; }
+.note pre { background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; overflow-x: auto; line-height: 1.6; }
+.note pre code { background: none; padding: 0; }
+.note mark { background: color-mix(in srgb, var(--warn) 28%, var(--surface)); color: inherit; padding: 0 2px; border-radius: 2px; }
+.note a { color: var(--blue-strong); }
+.note table { border-collapse: collapse; display: block; overflow-x: auto; font-variant-numeric: tabular-nums; }
+.note th, .note td { border: 1px solid var(--line); padding: 5px 12px; text-align: left; vertical-align: top; min-width: 60px; }
+.note th { background: var(--sunken); font-weight: 600; }
+.note figure img { max-width: 100%; border: 1px solid var(--line); border-radius: 6px; display: block; }
+.note figcaption { color: var(--ink-3); font-size: 12.5px; margin-top: 5px; }
+.note aside.callout { border-radius: 8px; padding: 10px 14px; background: var(--blue-tint); border-left: 4px solid var(--blue); }
+.note aside.callout::before { content: "提示"; display: block; font-size: 12px; font-weight: 600; color: var(--blue-strong); }
+.note aside.callout > * { margin: 0; }
+.note aside.callout.warn { background: var(--warn-tint); border-left-color: var(--warn); }
+.note aside.callout.warn::before { content: "注意"; color: var(--warn); }
+.note aside.callout.key { background: var(--ok-tint); border-left-color: var(--ok); }
+.note aside.callout.key::before { content: "結論"; color: var(--ok); }
+.note aside.callout.ai { background: var(--sunken); border-left: 4px dashed var(--ink-3); }
+.note aside.callout.ai::before { content: "AI 補充（不是你記錄的內容）"; color: var(--ink-2); }
+.note details { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
+.note details summary { cursor: pointer; font-weight: 600; }
+.note details > :not(summary) { margin: 8px 0 4px; }
+
+/* 預覽時標出這次新增的內容；存檔時不會留下 */
+.note.marks [data-new] { background: var(--ok-tint); border-radius: 3px; }
+.note.marks :is(h2, h3, p, pre, figure)[data-new] { box-shadow: -14px 0 0 -10px var(--ok); }
+.note.marks h2[data-new] { border-left-color: var(--ok); box-shadow: none; }
+.note.marks tr[data-new] > * { background: var(--ok-tint); }
+.note.marks figure[data-new] { padding: 6px; }
+
+/* notes/ 裡的檔案單獨用瀏覽器開啟時 */
+body.note-file { margin: 0; background: var(--paper); }
+body.note-file .note { max-width: 46em; margin: 32px auto; padding: 36px 44px 56px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }

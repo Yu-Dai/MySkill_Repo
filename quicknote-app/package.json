@@ -1,0 +1,24 @@
+{
+  "name": "quicknote",
+  "productName": "QuickNote",
+  "version": "0.2.0",
+  "description": "浮動隨手記 + AI 主題式筆記整理",
+  "main": "src/main.js",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/core.test.js",
+    "check": "node ../sam-brand/scripts/check.js src/ui",
+    "dist": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "local.quicknote",
+    "files": ["src/**/*", "package.json"],
+    "win": { "icon": "src/ui/assets/logo.png" },
+    "portable": { "artifactName": "QuickNote.exe" }
+  }
+}

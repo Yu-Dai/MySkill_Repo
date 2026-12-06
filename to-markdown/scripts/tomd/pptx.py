@@ -14,6 +14,8 @@ _LINE_SHAPES = ("line", "straightConnector", "bentConnector", "curvedConnector")
 _SKIP_PLACEHOLDERS = {"sldNum", "dt", "ftr", "hdr"}
 _DIAGRAM_MIN_SHAPES = 4      # 自由文字圖案達到這個數量就視為圖解
 _LABEL_MAX = 40
+_LAYOUT_LABEL_MAX = 20
+_LAYOUT_SHRINK = 0.1         # 判斷分列分欄時，每個物件各邊內縮的比例，容許邊緣稍微重疊
 _PS_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "export_slides.ps1")
 
 
@@ -70,6 +72,78 @@ def _group_transform(parent, xfrm_node):
     return lambda px, py: parent(x + (px - cx) * w / cw, y + (py - cy) * h / ch)
 
 
+# ---------- 版面配置 ----------
+
+def _cut(items, axis):
+    """沿 axis（0 橫向、1 縱向）找出空隙，把物件切成數群，依座標排序。"""
+    def span(item):
+        low, high = item["bbox"][axis], item["bbox"][axis + 2]
+        margin = (high - low) * _LAYOUT_SHRINK
+        return low + margin, high - margin
+
+    groups, edge = [], None
+    for item in sorted(items, key=lambda it: span(it)[0]):
+        low, high = span(item)
+        if edge is None or low >= edge:
+            groups.append([item])
+            edge = high
+        else:
+            groups[-1].append(item)
+            edge = max(edge, high)
+    return groups
+
+
+def _layout_tree(items, axis):
+    """遞迴地交替切列與切欄。回傳 ("leaf", 物件)、("rows"|"cols"|"overlap", [子節點])。"""
+    if len(items) == 1:
+        return ("leaf", items[0])
+    groups = _cut(items, axis)
+    if len(groups) == 1:
+        axis = 1 - axis
+        groups = _cut(items, axis)
+        if len(groups) == 1:
+            ordered = sorted(items, key=lambda it: (it["bbox"][1], it["bbox"][0]))
+            return ("overlap", [("leaf", item) for item in ordered])
+    return ("rows" if axis == 1 else "cols", [_layout_tree(group, 1 - axis) for group in groups])
+
+
+def _leaves(tree):
+    if tree[0] == "leaf":
+        return [tree[1]]
+    return [item for child in tree[1] for item in _leaves(child)]
+
+
+def _layout_text(tree):
+    kind, body = tree
+    if kind == "leaf":
+        return body["label"]
+    if kind == "overlap":
+        return "〔重疊：%s〕" % "、".join(_layout_text(child) for child in body)
+    return "〔%s：%s〕" % ("上→下" if kind == "rows" else "左→右",
+                         "；".join(_layout_text(child) for child in body))
+
+
+def _layout_lines(tree):
+    """最外層每一列輸出一行，列內由左到右用 ｜ 分隔。"""
+    rows = tree[1] if tree[0] == "rows" else [tree]
+    lines = []
+    for number, row in enumerate(rows, 1):
+        cells = row[1] if row[0] == "cols" else [row]
+        lines.append("- 第 %d 列：%s" % (number, " ｜ ".join(_layout_text(c) for c in cells)))
+    return lines
+
+
+def _position(bbox, slide_w, slide_h):
+    """用九宮格與佔比描述物件在投影片上的位置。"""
+    x1, y1, x2, y2 = bbox
+    column = min(2, max(0, int((x1 + x2) / 2 * 3 // slide_w)))
+    row = min(2, max(0, int((y1 + y2) / 2 * 3 // slide_h)))
+    where = (("左上", "上方", "右上"), ("左側", "中央", "右側"), ("左下", "下方", "右下"))[row][column]
+    return "%s，寬 %d%%、高 %d%%" % (
+        where, round(min(x2 - x1, slide_w) * 100 / slide_w),
+        round(min(y2 - y1, slide_h) * 100 / slide_h))
+
+
 # ---------- 投影片解析 ----------
 
 def _table_grid(tbl):
@@ -105,9 +179,10 @@ class _Slide:
         self.shapes = []      # 有文字或被連接的圖案
         self.lines = []       # 連接線與直線
         self.tables = []
-        self.pictures = []
+        self.pictures = []    # {"alt", "link", "bbox"}
         self.smartart = []
         self.charts = 0
+        self.frames = []      # 表格、圖表、SmartArt 的 {"label", "bbox"}，供版面配置使用
         self.hidden = self.root is not None and self.root.get("show") == "0"
         tree = self.root.find("cSld/spTree") if self.root is not None else None
         if tree is not None:
@@ -134,9 +209,9 @@ class _Slide:
             elif tag in ("sp", "cxnSp"):
                 self._shape(node, transform)
             elif tag == "pic":
-                self._picture(node)
+                self._picture(node, transform)
             elif tag == "graphicFrame":
-                self._frame(node)
+                self._frame(node, transform)
 
     def _shape(self, node, transform):
         props = node.find("spPr")
@@ -176,7 +251,9 @@ class _Slide:
             "bbox": bbox, "paras": paras,
         })
 
-    def _picture(self, node):
+    def _picture(self, node, transform):
+        props = node.find("spPr")
+        bbox, _ = self._bbox(props.find("xfrm") if props is not None else None, transform)
         c_nv = next(node.iter("cNvPr"), None)
         alt = (c_nv.get("descr") or "").strip().replace("\n", " ") if c_nv is not None else ""
         for blip in node.iter("blip"):
@@ -188,14 +265,22 @@ class _Slide:
             except KeyError:
                 continue
             link = self.assets.save(data, os.path.splitext(target[1])[1] or ".bin")
-            self.pictures.append((alt or "圖片", link))
+            self.pictures.append({"alt": alt or "圖片", "link": link, "bbox": bbox})
+            break
 
-    def _frame(self, node):
+    def _frame(self, node, transform):
+        bbox, _ = self._bbox(node.find("xfrm"), transform)
+
+        def place(label):
+            if bbox:
+                self.frames.append({"label": label, "bbox": bbox})
+
         tbl = next(node.iter("tbl"), None)
         if tbl is not None:
             parsed = _table_grid(tbl)
             if parsed:
                 self.tables.append(parsed)
+                place("表格 %d" % len(self.tables))
             return
         diagram = next(node.iter("relIds"), None)
         if diagram is not None:
@@ -203,9 +288,11 @@ class _Slide:
             data = read_xml(self.archive, target[1]) if target else None
             if data is not None:
                 self.smartart.extend(" ".join(text.split()) for text in all_text(data))
+                place("SmartArt")
             return
         if next(node.iter("chart"), None) is not None:
             self.charts += 1
+            place("圖表 %d" % self.charts)
 
     # ---------- 連接關係 ----------
 
@@ -260,6 +347,57 @@ class _Slide:
                 return (10 ** 9, 0)
             return (round(shape["bbox"][1] / row_height), shape["bbox"][0])
         return sorted(shapes, key=key)
+
+    def layout(self, title):
+        """依座標整理圖片與其他內容的相對位置。
+
+        回傳 (依閱讀順序排好的圖片, 版面配置樹或 None, 位置不明或互相重疊的圖片數)。
+        圖片會被編號並寫入 "label"。
+        """
+        placed = [p for p in self.pictures if p["bbox"]]
+        lost = len(self.pictures) - len(placed)
+        if not placed:
+            for number, picture in enumerate(self.pictures, 1):
+                picture["label"] = "圖 %d" % number
+            return self.pictures, None, lost
+
+        def short(shape):
+            text = " ".join(shape["paras"][0][1].split())
+            return text if len(text) <= _LAYOUT_LABEL_MAX else text[:_LAYOUT_LABEL_MAX] + "…"
+
+        others = list(self.frames)
+        free = [s for s in self.shapes if s["ph"] is None and s["paras"] and s["bbox"]]
+        if self.is_diagram():
+            # 圖解的圖案很多，合併成一塊，細節已經在「圖中文字」與「連接關係」
+            boxes = [s["bbox"] for s in free] + [
+                (min(l["start"][0], l["end"][0]), min(l["start"][1], l["end"][1]),
+                 max(l["start"][0], l["end"][0]), max(l["start"][1], l["end"][1]))
+                for l in self.lines if l["start"] and l["end"]]
+            if boxes:
+                others.append({"label": "圖解", "bbox": (
+                    min(b[0] for b in boxes), min(b[1] for b in boxes),
+                    max(b[2] for b in boxes), max(b[3] for b in boxes))})
+        else:
+            others.extend({"label": "文字「%s」" % short(s), "bbox": s["bbox"]} for s in free)
+        others.extend({"label": "內文「%s」" % short(s), "bbox": s["bbox"]}
+                      for s in self.shapes
+                      if s["ph"] and s["ph"] not in _SKIP_PLACEHOLDERS and s["paras"]
+                      and s["bbox"] and s is not title)
+
+        tree = _layout_tree(placed + others, 1)
+        ordered = [item for item in _leaves(tree) if "link" in item]
+        ordered += [p for p in self.pictures if not p["bbox"]]
+        for number, picture in enumerate(ordered, 1):
+            picture["label"] = "圖 %d" % number
+
+        def overlapped(node):
+            if node[0] == "leaf":
+                return 0
+            if node[0] == "overlap":
+                return sum(1 for item in _leaves(node) if "link" in item)
+            return sum(overlapped(child) for child in node[1])
+
+        return ordered, (tree if len(placed) + len(others) >= 2 else None), lost + overlapped(tree)
 
     def is_diagram(self):
         free = [s for s in self.shapes if s["ph"] is None and s["paras"]]
@@ -360,6 +498,7 @@ def convert(path, out_dir, options):
     ]), "# " + name]
 
     charts = 0
+    unclear_slides = []
     for number, slide in enumerate(slides, 1):
         titles = [s for s in slide.shapes if s["ph"] in ("title", "ctrTitle") and s["paras"]]
         heading = "## Slide %d" % number
@@ -400,8 +539,16 @@ def convert(path, out_dir, options):
         if slide.smartart:
             out.append("**SmartArt 文字：** " + "、".join(slide.smartart))
             source_texts.extend(slide.smartart)
-        for alt, link in slide.pictures:
-            out.append("![%s](%s)" % (alt, link))
+        pictures, tree, unclear = slide.layout(titles[0] if titles else None)
+        if unclear:
+            unclear_slides.append(number)
+        if tree:
+            out.append("**版面配置**（由上到下，同一列由左到右）：\n" + "\n".join(_layout_lines(tree)))
+        for picture in pictures:
+            if tree and picture["bbox"]:
+                out.append("**%s**（位置：%s）" % (
+                    picture["label"], _position(picture["bbox"], slide_w, slide_h)))
+            out.append("![%s](%s)" % (picture["alt"], picture["link"]))
         if slide.charts:
             charts += slide.charts
             out.append("（此頁含 %d 個圖表，資料尚未輸出）" % slide.charts)
@@ -411,19 +558,15 @@ def convert(path, out_dir, options):
     if charts:
         warnings.append("共有 %d 個圖表的資料沒有輸出" % charts)
 
-    # 圖片只能依序列出，彼此與文字之間的相對位置不會保留
-    layout_slides = [number for number, slide in enumerate(slides, 1)
-                     if len(slide.pictures) >= 2
-                     or (slide.pictures and slide.is_diagram())]
     result = mdutil.Result(
         "\n\n".join(out) + "\n", warnings,
         {"slides": len(slides), "diagram_slides": len(wanted), "screenshots": len(rendered)},
         source_texts)
-    if layout_slides:
-        pages = "、".join(map(str, layout_slides[:20])) + ("…" if len(layout_slides) > 20 else "")
+    if unclear_slides:
+        pages = "、".join(map(str, unclear_slides[:20])) + ("…" if len(unclear_slides) > 20 else "")
         result.notices.append(
-            "這份簡報有 %d 張投影片貼了多張圖片或圖文混排（第 %s 張），轉出後圖片只會依序列出，"
-            "不會保留彼此的相對位置。請提醒使用者打開輸出檔確認這幾張投影片；"
+            "這份簡報有 %d 張投影片的圖片互相重疊或沒有位置資料（第 %s 張），"
+            "轉出的「版面配置」無法完整表達這些圖片的相對位置。請提醒使用者打開輸出檔確認這幾張投影片；"
             "如果位置關係很重要，請使用者在 PowerPoint 用「另存新檔」存成 PDF，再把那個 PDF 拿來轉。"
-            % (len(layout_slides), pages))
+            % (len(unclear_slides), pages))
     return result

@@ -19,6 +19,10 @@ const ICONS = {
   inbox: '<path d="M4 13l2.5-8h11L20 13v6H4v-6z"/><path d="M4 13h5a3 3 0 006 0h5"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   alert: '<path d="M12 4l9 16H3L12 4z"/><path d="M12 10v4.5M12 17.2v.3"/>',
+  undo: '<path d="M8 5L4 9l4 4"/><path d="M4 9h10a5 5 0 010 10h-3"/>',
+  redo: '<path d="M16 5l4 4-4 4"/><path d="M20 9H10a5 5 0 000 10h3"/>',
+  sidebar: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9.5 5v14"/>',
+  trash: '<path d="M5 7h14M10 7V4.5h4V7M7 7l1 12.5h8L17 7"/>',
 };
 function icon(name) {
   return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
@@ -51,8 +55,12 @@ function closeMenu() {
   openMenu = null;
 }
 // items: [{ label, hint, value, selected, danger, separator, onPick }]
-function showMenu(anchor, items, { align = 'left', onPick, role = 'menu' } = {}) {
+// anchor 可以是元素，或右鍵位置 { x, y }。項目有 children 時點了會換成子選單。
+// focusBack：選完或按 Esc 後焦點要回到哪裡，預設回到 anchor。
+function showMenu(anchor, items, { align = 'left', onPick, role = 'menu', focusBack } = {}) {
   closeMenu();
+  const back = () => (focusBack ? focusBack() : anchor.focus?.());
+  const isPoint = !(anchor instanceof Element);
   const menu = el('div', { class: 'menu', role });
   const options = [];
   for (const it of items) {
@@ -67,15 +75,16 @@ function showMenu(anchor, items, { align = 'left', onPick, role = 'menu' } = {})
       el('span', { class: 'menu-text' }, el('span', { textContent: it.label }), it.hint ? el('small', { textContent: it.hint }) : null)
     );
     b.addEventListener('click', () => {
+      if (it.children) return showMenu(anchor, it.children, { align, onPick, role, focusBack });
       closeMenu();
       (it.onPick || onPick)?.(it.value, it);
-      anchor.focus?.();
+      if (!isPoint || focusBack) back();
     });
     options.push(b);
     menu.append(b);
   }
   document.body.append(menu);
-  const r = anchor.getBoundingClientRect();
+  const r = isPoint ? { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y - 4 } : anchor.getBoundingClientRect();
   const w = menu.offsetWidth;
   const h = menu.offsetHeight;
   let x = align === 'right' ? r.right - w : r.left;
@@ -91,7 +100,7 @@ function showMenu(anchor, items, { align = 'left', onPick, role = 'menu' } = {})
     else if (e.key === 'ArrowUp') live[(i - 1 + live.length) % live.length]?.focus();
     else if (e.key === 'Escape') {
       closeMenu();
-      anchor.focus?.();
+      if (!isPoint || focusBack) back();
     } else return;
     e.preventDefault();
     e.stopPropagation();
@@ -189,8 +198,9 @@ function toast(message, { kind = 'info', action, duration = 5000 } = {}) {
 // ---------- 筆記內容：只允許固定的一組元件 ----------
 const ALLOWED = {
   H2: [], H3: [], P: [], UL: ['todo'], OL: [], LI: ['done'], TABLE: [], THEAD: [], TBODY: [], TR: [], TH: [], TD: [],
-  PRE: [], CODE: [], STRONG: [], EM: [], MARK: [], BR: [], FIGURE: [], FIGCAPTION: [], IMG: [], A: [],
+  PRE: [], CODE: [], STRONG: [], EM: [], MARK: ['hl-green', 'hl-blue'], BR: [], FIGURE: [], FIGCAPTION: [], IMG: [], A: [],
   DETAILS: [], SUMMARY: [], ASIDE: ['callout', 'warn', 'key', 'ai'],
+  SPAN: ['c-red', 'c-blue', 'c-green', 'c-orange', 'c-gray', 's-large', 's-small'],
 };
 const DROP = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'LINK', 'META', 'TITLE', 'HEAD', 'SVG', 'FORM', 'INPUT', 'BUTTON', 'TEXTAREA', 'H1']);
 const BLOCKS = new Set(['H2', 'H3', 'P', 'UL', 'OL', 'TABLE', 'PRE', 'FIGURE', 'DETAILS', 'ASIDE']);
@@ -218,6 +228,10 @@ function sanitize(html) {
         continue;
       }
       const keep = [...cur.classList].filter((c) => classes.includes(c));
+      if (cur.tagName === 'SPAN' && !keep.length) {
+        cur.replaceWith(...cur.childNodes);
+        continue;
+      }
       const src = cur.tagName === 'IMG' ? cur.dataset.src || cur.getAttribute('src') || '' : '';
       const alt = cur.getAttribute('alt') || '';
       const href = cur.getAttribute('href') || '';
@@ -264,38 +278,8 @@ function sanitize(html) {
     }
     run.append(n);
   }
-  for (const e of box.querySelectorAll('p, h2, h3, li')) if (!e.textContent.trim() && !e.querySelector('img, br')) e.remove();
+  for (const e of box.querySelectorAll('p, h2, h3, li')) if (!e.textContent.trim() && !e.querySelector('img')) e.remove();
   return [...box.children].map((n) => n.outerHTML).join('\n');
-}
-
-// 把過濾後的內容放進畫面，並把圖片的相對路徑換成這台電腦上的實際位置
-function renderNote(target, html, dataDir) {
-  target.innerHTML = sanitize(html);
-  for (const img of target.querySelectorAll('img')) {
-    const src = img.getAttribute('src');
-    img.dataset.src = src;
-    img.src = api.assetUrl(dataDir, src);
-  }
-}
-const readNoteHtml = (target) => sanitize(target.innerHTML);
-
-// 標出這次新增的內容：新版裡找不到對應舊內容的區塊
-const normText = (s) => String(s || '').replace(/\s+/g, '');
-function markNew(target, oldHtml) {
-  if (!oldHtml) return 0;
-  const old = new DOMParser().parseFromString(`<body>${oldHtml}</body>`, 'text/html').body;
-  const key = (e) => (e.tagName === 'FIGURE' ? e.querySelector('img')?.dataset.src || e.querySelector('img')?.getAttribute('src') : normText(e.textContent));
-  const sel = 'h2, h3, p, li, pre, tr, figure, summary';
-  const seen = new Set([...old.querySelectorAll(sel)].map((e) => (e.tagName === 'FIGURE' ? e.querySelector('img')?.getAttribute('src') : normText(e.textContent))));
-  let count = 0;
-  for (const e of target.querySelectorAll(sel)) {
-    if (e.tagName === 'P' && e.closest('li')) continue;
-    if (!seen.has(key(e))) {
-      e.dataset.new = '1';
-      count++;
-    }
-  }
-  return count;
 }
 
 // ---------- HTML → Markdown（給知識庫用） ----------
@@ -361,103 +345,6 @@ function htmlToMarkdown(html) {
   };
   const blocks = (node) => [...node.children].map(block).filter(Boolean).join('\n\n');
   return blocks(root).trim();
-}
-
-// ---------- 編輯工具列：使用者只改內容，結構由按鈕切換 ----------
-function topBlock(ed) {
-  let n = getSelection().anchorNode;
-  if (!n || n === ed || !ed.contains(n)) return null;
-  while (n.parentNode !== ed) n = n.parentNode;
-  return n;
-}
-function wrapInline(ed, tag) {
-  const sel = getSelection();
-  if (!sel.rangeCount || !ed.contains(sel.anchorNode)) return;
-  const at = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
-  const inside = at.closest(tag);
-  if (inside && ed.contains(inside)) return inside.replaceWith(...inside.childNodes);
-  if (sel.isCollapsed) return;
-  try {
-    sel.getRangeAt(0).surroundContents(document.createElement(tag));
-  } catch {
-    /* 選取範圍跨了區塊，不處理 */
-  }
-}
-function applyBlock(ed, type) {
-  ed.focus();
-  if (type === 'bold') return document.execCommand('bold');
-  if (type === 'mark' || type === 'code') return wrapInline(ed, type);
-  const b = topBlock(ed);
-  if (type === 'table') {
-    const t = el('table', { html: '<thead><tr><th>項目</th><th>內容</th></tr></thead><tbody><tr><td><br></td><td><br></td></tr></tbody>' });
-    return b ? b.after(t) : ed.append(t);
-  }
-  if (type === 'row') {
-    const at = getSelection().anchorNode;
-    const tr = (at?.nodeType === 1 ? at : at?.parentElement)?.closest('tr');
-    if (!tr || !ed.contains(tr)) return toast('先把游標放在表格裡，再按「加一列」。', { kind: 'error' });
-    const row = el('tr');
-    for (let i = 0; i < tr.children.length; i++) row.append(el('td', { html: '<br>' }));
-    return (tr.closest('thead') ? tr.closest('table').querySelector('tbody') || tr.closest('table').appendChild(el('tbody')) : tr.parentNode).insertBefore(row, tr.closest('thead') ? null : tr.nextSibling);
-  }
-  if (!b) return;
-  const callout = b.nodeType === 1 && b.matches('aside.callout') ? b : null;
-  if (['tip', 'warn', 'key'].includes(type)) {
-    const cls = 'callout' + (type === 'tip' ? '' : ' ' + type);
-    if (callout) return void (callout.className = cls);
-    const aside = el('aside', { class: cls });
-    b.replaceWith(aside);
-    if (b.nodeType === 1 && /^(P|UL|OL)$/.test(b.tagName)) aside.append(b);
-    else aside.append(el('p', { textContent: b.textContent }));
-    return;
-  }
-  if (type === 'p' && callout) return callout.replaceWith(...callout.childNodes);
-  if (type === 'pre') return b.replaceWith(el('pre', {}, el('code', { textContent: b.textContent })));
-  if (type === 'ul' || type === 'todo') {
-    const here = () => (getSelection().anchorNode?.parentElement || ed).closest('ul');
-    if (!here()) document.execCommand('insertUnorderedList');
-    here()?.classList.toggle('todo', type === 'todo');
-    return;
-  }
-  if (type === 'ol') return document.execCommand('insertOrderedList');
-  document.execCommand('formatBlock', false, type);
-}
-const TOOLS = [['p', '內文'], ['h2', '小節'], ['h3', '子小節'], null, ['ul', '清單'], ['ol', '編號'], ['todo', '待辦'], null, ['tip', '提示框'], ['warn', '注意框'], ['key', '結論框'], ['pre', '程式碼'], null, ['table', '表格'], ['row', '加一列'], null, ['bold', '粗體'], ['mark', '螢光'], ['code', '行內碼']];
-function buildToolbar(bar, ed, onChange) {
-  bar.textContent = '';
-  for (const t of TOOLS) {
-    if (!t) {
-      bar.append(el('span', { class: 'tool-sep' }));
-      continue;
-    }
-    const b = el('button', { type: 'button', class: 'tool', textContent: t[1] });
-    b.addEventListener('mousedown', (e) => e.preventDefault()); // 保留筆記裡的選取範圍
-    b.addEventListener('click', () => {
-      applyBlock(ed, t[0]);
-      onChange?.();
-    });
-    bar.append(b);
-  }
-}
-// 讓一塊區域可以編輯：貼上轉純文字、待辦可點選
-function makeEditable(ed, onChange) {
-  ed.contentEditable = 'true';
-  ed.spellcheck = false;
-  ed.addEventListener('input', () => onChange?.());
-  ed.addEventListener('paste', (e) => {
-    e.preventDefault();
-    document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
-  });
-}
-// 待辦清單點左邊方框切換（檢視與編輯時都可以）
-function bindTodo(root, onChange) {
-  root.addEventListener('click', (e) => {
-    const li = e.target.closest?.('ul.todo > li');
-    if (li && e.clientX < li.getBoundingClientRect().left + 26) {
-      li.classList.toggle('done');
-      onChange?.(li);
-    }
-  });
 }
 
 document.addEventListener('DOMContentLoaded', () => hydrateIcons());

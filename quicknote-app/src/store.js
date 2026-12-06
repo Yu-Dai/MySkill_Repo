@@ -8,7 +8,8 @@
 //   archive/DATE.json          整理過的隨手記原文（永久留底）
 //   log.json                   整理紀錄
 //   undo.json                  最近一次整理的復原資料
-//   .history/                  每次覆寫或刪除前的備份
+//   .history/                  每次覆寫前的備份
+//   .trash/                    最近刪除的筆記，保留 30 天
 //   _style/                    筆記檔案用的樣式（由 App 寫入）
 const fs = require('fs');
 const path = require('path');
@@ -80,7 +81,7 @@ function parseNoteFile(raw) {
 class Store {
   constructor(dataDir, styleFrom) {
     this.dir = dataDir;
-    for (const d of ['assets', 'notes', 'kb', 'archive', '.history', '_style']) {
+    for (const d of ['assets', 'notes', 'kb', 'archive', '.history', '.trash', '_style']) {
       fs.mkdirSync(path.join(dataDir, d), { recursive: true });
     }
     if (styleFrom) this.installStyle(styleFrom);
@@ -163,16 +164,22 @@ class Store {
     return page;
   }
 
+  // 把貼上的圖片存進 assets/，回傳檔名；不是圖片就回傳 null
+  addAsset(dataUrl) {
+    const m = /^data:image\/(png|jpeg|gif|webp|bmp);base64,(.+)$/s.exec(dataUrl || '');
+    if (!m) return null;
+    const name = `${uid()}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`;
+    fs.writeFileSync(this.p('assets', name), Buffer.from(m[2], 'base64'));
+    return name;
+  }
+
   addImages(id, dataUrls) {
     const pages = this.listPages();
     const page = pages.find((p) => p.id === id);
     if (!page) return null;
     for (const dataUrl of dataUrls || []) {
-      const m = /^data:image\/(png|jpeg|gif|webp|bmp);base64,(.+)$/s.exec(dataUrl || '');
-      if (!m) continue;
-      const name = `${uid()}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`;
-      fs.writeFileSync(this.p('assets', name), Buffer.from(m[2], 'base64'));
-      page.images.push(name);
+      const name = this.addAsset(dataUrl);
+      if (name) page.images.push(name);
     }
     page.updated = new Date().toISOString();
     this.savePages(pages);
@@ -263,9 +270,64 @@ class Store {
     }
   }
 
+  // 知識庫 Markdown 的內文（去掉開頭的資料欄位與標題）
+  kbBody(rel) {
+    try {
+      return fs.readFileSync(this.kbPath(rel), 'utf8').replace(/^---\n[\s\S]*?\n---\n+/, '').replace(/^# .*\n+/, '');
+    } catch {
+      return undefined;
+    }
+  }
+
+  // 改名或換分類：內容不動，只搬位置
+  relocate(rel, { title, category }) {
+    const { meta, html } = this.readNote(rel);
+    return this.writeNote({ rel, title: title || meta.title, category: category || meta.category, tags: meta.tags, summary: meta.summary, html, md: this.kbBody(rel) });
+  }
+
+  renameCategory(from, to) {
+    to = String(to || '').trim();
+    if (!to || to === from) return;
+    for (const n of this.listNotes().filter((x) => x.category === from)) this.relocate(n.rel, { category: to });
+  }
+
+  // 刪除：搬到 .trash/，30 天內可以還原
   deleteNote(rel) {
-    this.backup(rel);
+    const { meta, html } = this.readNote(rel);
+    const id = uid();
+    this.writeAtomic(this.p('.trash', `${id}.json`), JSON.stringify({ id, deletedAt: new Date().toISOString(), meta, html, md: this.kbBody(rel) }));
     this.removeFiles(rel);
+  }
+
+  listTrash() {
+    const out = [];
+    for (const f of fs.readdirSync(this.p('.trash'))) {
+      if (!f.endsWith('.json')) continue;
+      const t = this.readJson(this.p('.trash', f), null);
+      if (!t) continue;
+      if (Date.now() - new Date(t.deletedAt).getTime() > 30 * 86400000) fs.rmSync(this.p('.trash', f), { force: true });
+      else out.push({ id: t.id, title: t.meta.title, category: t.meta.category, deletedAt: t.deletedAt });
+    }
+    return out.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+  }
+
+  trashFile(id) {
+    if (!/^[\w-]+$/.test(String(id))) throw new Error('不允許的項目：' + id);
+    return this.p('.trash', `${id}.json`);
+  }
+
+  restoreTrash(id) {
+    const t = this.readJson(this.trashFile(id), null);
+    if (!t) throw new Error('這份筆記已經不在「最近刪除」裡。');
+    let title = t.meta.title;
+    for (let i = 2; this.findNote(title); i++) title = `${t.meta.title} (${i})`;
+    const rel = this.writeNote({ title, category: t.meta.category, tags: t.meta.tags, summary: t.meta.summary, html: t.html, md: t.md });
+    fs.rmSync(this.trashFile(id), { force: true });
+    return rel;
+  }
+
+  purgeTrash(id) {
+    fs.rmSync(this.trashFile(id), { force: true });
   }
 
   search(q) {

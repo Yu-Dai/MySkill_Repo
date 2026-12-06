@@ -30,6 +30,13 @@ contextBridge.exposeInMainWorld('api', {
   deleteNote: (rel) => call('notes:delete', rel),
   revealNote: (rel) => call('notes:reveal', rel),
   search: (q) => call('notes:search', q),
+  relocateNote: (rel, to) => call('notes:relocate', rel, to),
+  renameCategory: (from, to) => call('notes:renameCategory', from, to),
+  revealCategory: (name) => call('notes:revealCategory', name),
+  restoreTrash: (id) => call('trash:restore', id),
+  purgeTrash: (id) => call('trash:purge', id),
+  addAsset: (dataUrl) => call('assets:add', dataUrl),
+  editCommand: (cmd) => call('edit:cmd', cmd),
 
   getConfig: () => call('config:get'),
   setConfig: (c) => call('config:set', c),

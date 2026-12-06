@@ -227,7 +227,7 @@ function registerIpc() {
   });
 
   // 筆記
-  handle('notes:list', () => ({ notes: store.listNotes(), pages: store.listPages(), log: store.listLog().slice(0, 60), canUndo: store.canUndo(), dataDir: cfg.dataDir }));
+  handle('notes:list', () => ({ notes: store.listNotes(), pages: store.listPages(), log: store.listLog().slice(0, 60), trash: store.listTrash(), canUndo: store.canUndo(), dataDir: cfg.dataDir }));
   handle('notes:read', (rel) => store.readNote(rel));
   handle('notes:write', (note) => {
     const rel = store.writeNote(note);
@@ -237,6 +237,34 @@ function registerIpc() {
   handle('notes:delete', (rel) => {
     store.deleteNote(rel);
     changed();
+  });
+  handle('notes:relocate', (rel, to) => {
+    const next = store.relocate(rel, to);
+    changed();
+    return next;
+  });
+  handle('notes:renameCategory', (from, to) => {
+    store.renameCategory(from, to);
+    changed();
+  });
+  handle('notes:revealCategory', (name) => shell.openPath(path.join(cfg.dataDir, 'notes', path.basename(String(name)))));
+  handle('trash:list', () => store.listTrash());
+  handle('trash:restore', (id) => {
+    const rel = store.restoreTrash(id);
+    changed();
+    return rel;
+  });
+  handle('trash:purge', (id) => {
+    store.purgeTrash(id);
+    changed();
+  });
+  handle('assets:add', (dataUrl) => store.addAsset(dataUrl));
+  // 右鍵選單的剪貼簿動作交給 Electron，行為與 Ctrl+X/C/V 一致
+  ipcMain.handle('edit:cmd', (e, cmd) => {
+    const wc = e.sender;
+    const map = { cut: () => wc.cut(), copy: () => wc.copy(), paste: () => wc.paste(), pastePlain: () => wc.pasteAndMatchStyle() };
+    map[cmd]?.();
+    return { ok: true };
   });
   handle('notes:reveal', (rel) => shell.showItemInFolder(store.resolveNote(rel)));
   handle('notes:search', (q) => store.search(q));

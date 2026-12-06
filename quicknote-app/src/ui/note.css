@@ -36,13 +36,32 @@
 .note details summary { cursor: pointer; font-weight: 600; }
 .note details > :not(summary) { margin: 8px 0 4px; }
 
-/* 預覽時標出這次新增的內容；存檔時不會留下 */
-.note.marks [data-new] { background: var(--ok-tint); border-radius: 3px; }
-.note.marks :is(h2, h3, p, pre, figure)[data-new] { box-shadow: -14px 0 0 -10px var(--ok); }
-.note.marks h2[data-new] { border-left-color: var(--ok); box-shadow: none; }
-.note.marks tr[data-new] > * { background: var(--ok-tint); }
-.note.marks figure[data-new] { padding: 6px; }
 
 /* notes/ 裡的檔案單獨用瀏覽器開啟時 */
 body.note-file { margin: 0; background: var(--paper); }
 body.note-file .note { max-width: 46em; margin: 32px auto; padding: 36px 44px 56px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+
+/* 文字顏色、大小、螢光：固定的幾種，對應品牌代號，深色模式會自動調整 */
+.note .c-red { color: var(--red); }
+.note .c-blue { color: var(--blue-strong); }
+.note .c-green { color: var(--ok); }
+.note .c-orange { color: var(--warn); }
+.note .c-gray { color: var(--ink-3); }
+.note .s-large { font-size: 1.28em; line-height: 1.5; }
+.note .s-small { font-size: .85em; }
+.note mark.hl-green { background: color-mix(in srgb, var(--ok) 24%, var(--surface)); }
+.note mark.hl-blue { background: color-mix(in srgb, var(--blue) 24%, var(--surface)); }
+.note td > p, .note th > p { margin: 0; }
+.note details[open] summary { margin-bottom: 4px; }
+
+/* 編輯器 */
+.note.ProseMirror { min-height: 40vh; white-space: pre-wrap; }
+.note.ProseMirror > :first-child { margin-top: 0; }
+.note.ProseMirror p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: var(--ink-3); float: left; height: 0; pointer-events: none; }
+.note.ProseMirror figure.ProseMirror-selectednode img { outline: 3px solid var(--blue); outline-offset: 2px; }
+.note.ProseMirror .selectedCell { background: var(--blue-tint); }
+.note.ProseMirror .is-new { background: var(--ok-tint); border-radius: 3px; }
+.note.ProseMirror :is(p, h3, pre, figure).is-new { box-shadow: -14px 0 0 -10px var(--ok); }
+.note.ProseMirror h2.is-new { border-left-color: var(--ok); }
+.note.ProseMirror tr.is-new > * { background: var(--ok-tint); }
+.note.ProseMirror li .is-new { box-shadow: none; }

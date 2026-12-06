@@ -1,31 +1,193 @@
 const $ = (id) => document.getElementById(id);
 const main = $('main');
 
-let lib = { notes: [], pages: [], log: [], canUndo: false, dataDir: '' };
+let lib = { notes: [], pages: [], log: [], trash: [], canUndo: false, dataDir: '' };
 let cfg = {};
 let view = { type: 'pending' };
-let editing = null; // { rel, dirty }
+let open = null; // 目前開著的筆記：{ rel, meta, ed, dirty, timer }
 let P = null; // 整理預覽：{ results, pageIds, cur, level, custom }
+let pv = null; // 預覽畫面的編輯器
 let busy = false;
 let searchResults = null;
 
+const IMG = '../../assets/';
 const hasContent = (p) => p.text.trim() || p.images.length;
 const pending = () => lib.pages.filter(hasContent);
 const sameTitle = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const fail = (e) => toast(e.message || String(e), { kind: 'error' });
+const categories = () => [...new Set(lib.notes.map((n) => n.category))];
 
 async function reload() {
   [lib, cfg] = await Promise.all([api.listNotes(), api.getConfig()]);
   renderNav();
 }
 
-// 有還沒存的修改時先問
+// ---------- 編輯器 ----------
+const COLORS = [['red', '紅色'], ['blue', '藍色'], ['green', '綠色'], ['orange', '橘色'], ['gray', '灰色']];
+const HIGHLIGHTS = [['yellow', '黃色'], ['green', '綠色'], ['blue', '藍色']];
+const SIZES = [['large', '大'], [null, '一般'], ['small', '小']];
+const bubble = el('div', { class: 'bubble', role: 'toolbar', 'aria-label': '文字格式', hidden: true });
+document.body.append(bubble);
+let bubbleFor = null;
+
+function hideBubble() {
+  bubble.hidden = true;
+  bubbleFor = null;
+}
+
+// 選取文字時浮出的小工具列
+function showBubble(ed) {
+  const ctx = ed.context();
+  if (!ctx.hasSelection || openMenu) return openMenu ? null : hideBubble();
+  bubbleFor = ed;
+  bubble.textContent = '';
+  const btn = (label, onClick, active) => {
+    const b = el('button', { type: 'button', class: 'bubble-btn' + (active ? ' is-on' : ''), textContent: label, 'aria-pressed': String(!!active) });
+    b.addEventListener('mousedown', (e) => e.preventDefault());
+    b.addEventListener('click', () => onClick(b));
+    return b;
+  };
+  const pick = (title, list, cmd, clearLabel) => (b) =>
+    showMenu(b, [...list.map(([v, label]) => ({ label, onPick: () => ed.run(cmd, v) })), ...(clearLabel ? [{ separator: true }, { label: clearLabel, onPick: () => ed.run(cmd, null) }] : [])], { focusBack: () => ed.focus() });
+  bubble.append(
+    btn('粗體', () => ed.run('bold'), ctx.active('bold')),
+    btn('斜體', () => ed.run('italic'), ctx.active('italic')),
+    btn('行內碼', () => ed.run('inlineCode'), ctx.active('code')),
+    btn('螢光', pick('螢光', HIGHLIGHTS, 'highlight', '取消螢光'), ctx.active('highlight')),
+    btn('顏色', pick('顏色', COLORS, 'color', '恢復預設顏色'), ctx.active('textColor')),
+    btn('大小', pick('大小', SIZES, 'size'), ctx.active('textSize')),
+    btn('連結', () => editLink(ed), !!ctx.link)
+  );
+  bubble.hidden = false;
+  const r = ed.selectionRect();
+  const w = bubble.offsetWidth;
+  const top = r.top - bubble.offsetHeight - 8;
+  bubble.style.left = Math.max(8, Math.min((r.left + r.right) / 2 - w / 2, innerWidth - w - 8)) + 'px';
+  bubble.style.top = (top < 8 ? r.bottom + 8 : top) + 'px';
+}
+
+async function editLink(ed) {
+  const ctx = ed.context();
+  const v = await showDialog({ title: ctx.link ? '修改連結' : '加上連結', fields: [{ name: 'href', label: '網址', value: ctx.link, placeholder: 'https://', hint: '留空並確認可以移除連結。按住 Ctrl 點連結可以開啟。' }], confirmText: '套用' });
+  if (!v) return;
+  if (v.href && !/^https?:\/\//i.test(v.href)) return toast('連結要以 http:// 或 https:// 開頭。', { kind: 'error' });
+  ed.run('link', v.href || null);
+}
+
+function contextItems(ed) {
+  const ctx = ed.context();
+  const items = [];
+  if (ctx.hasSelection) items.push({ label: '剪下', hint: 'Ctrl+X', onPick: () => api.editCommand('cut') }, { label: '複製', hint: 'Ctrl+C', onPick: () => api.editCommand('copy') });
+  items.push(
+    { label: '貼上', hint: 'Ctrl+V', onPick: () => (ed.focus(), api.editCommand('paste')) },
+    { label: '貼成純文字', hint: 'Ctrl+Shift+V', onPick: () => (ed.focus(), api.editCommand('pastePlain')) },
+    { separator: true },
+    { label: '把這一段轉成', hint: '小節、清單、待辦、程式碼、重點框', children: [
+      { label: '內文', onPick: () => ed.run('paragraph') },
+      { label: '小節標題', hint: '也可以在行首打 ## 加空白', onPick: () => ed.run('h2') },
+      { label: '子小節標題', hint: '行首打 ### 加空白', onPick: () => ed.run('h3') },
+      { separator: true },
+      { label: '項目清單', hint: '行首打 - 加空白', onPick: () => ed.run('bullet') },
+      { label: '編號清單', hint: '行首打 1. 加空白', onPick: () => ed.run('ordered') },
+      { label: '待辦清單', hint: '行首打 [ ] 加空白', onPick: () => ed.run('todo') },
+      { label: '程式碼區塊', hint: '行首打 ``` 加空白', onPick: () => ed.run('code') },
+      { separator: true },
+      { label: '提示框', onPick: () => ed.run('callout', 'tip') },
+      { label: '注意框', onPick: () => ed.run('callout', 'warn') },
+      { label: '結論框', onPick: () => ed.run('callout', 'key') },
+    ] },
+    { label: '插入表格', onPick: () => ed.run('table') }
+  );
+  if (ctx.inCallout) items.push({ label: '拆掉重點框', onPick: () => ed.run('unwrapCallout') });
+  if (ctx.inTable) {
+    items.push({ separator: true }, { label: '在下面加一列', onPick: () => ed.run('rowAfter') }, { label: '在右邊加一欄', onPick: () => ed.run('colAfter') }, { label: '刪除這一列', onPick: () => ed.run('deleteRow') }, { label: '刪除這一欄', onPick: () => ed.run('deleteCol') }, { label: '刪除整個表格', danger: true, onPick: () => ed.run('deleteTable') });
+  }
+  if (ctx.onFigure) {
+    items.push({ separator: true }, { label: '修改圖片說明', onPick: async () => {
+      const v = await showDialog({ title: '圖片說明', fields: [{ name: 'caption', label: '顯示在圖片下方的說明', value: ctx.onFigure.caption }, { name: 'alt', label: '圖片內容描述', value: ctx.onFigure.alt, hint: '搜尋與知識庫會用到這段文字。' }], confirmText: '套用' });
+      if (v) ed.run('figureAttrs', v);
+    } }, { label: '刪除這張圖片', danger: true, onPick: () => ed.run('deleteSelection') });
+  }
+  items.push({ separator: true }, { label: '復原', hint: 'Ctrl+Z', disabled: !ed.can('undo'), onPick: () => ed.run('undo') }, { label: '重做', hint: 'Ctrl+Y', disabled: !ed.can('redo'), onPick: () => ed.run('redo') });
+  if (ctx.hasSelection) items.push({ label: '清除文字格式', onPick: () => ed.run('clearFormat') });
+  return items;
+}
+
+function mountEditor(host, { html, oldHtml, placeholder, onUpdate }) {
+  const ed = QNEditor.create({
+    element: host,
+    html: sanitize(html),
+    oldHtml,
+    placeholder,
+    resolveImage: (src) => (src.startsWith(IMG) ? api.assetUrl(lib.dataDir, src) : src),
+    onUpdate,
+    onSelection: () => setTimeout(() => showBubble(ed), 0),
+    onLink: (href) => api.openExternal(href),
+    onImages: async (files) => {
+      for (const f of files) {
+        const url = await new Promise((res) => {
+          const r = new FileReader();
+          r.onload = () => res(r.result);
+          r.onerror = () => res(null);
+          r.readAsDataURL(f);
+        });
+        const name = url && (await api.addAsset(url).catch(() => null));
+        if (name) ed.run('figure', { src: IMG + name, alt: '', caption: '' });
+        else toast('這張圖片沒辦法加入。支援 PNG、JPG、GIF、WebP。', { kind: 'error' });
+      }
+    },
+  });
+  host.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    ed.selectAt(e.clientX, e.clientY);
+    hideBubble();
+    showMenu({ x: e.clientX, y: e.clientY }, contextItems(ed), { focusBack: () => ed.focus() });
+  });
+  return ed;
+}
+const htmlOf = (ed) => sanitize(ed.getHTML());
+
+// ---------- 自動儲存 ----------
+function setSaved(text) {
+  const s = $('saveState');
+  if (s) s.textContent = text;
+}
+async function flush() {
+  if (!open) return;
+  clearTimeout(open.timer);
+  if (!open.dirty) return;
+  open.dirty = false;
+  const o = open;
+  try {
+    const html = htmlOf(o.ed);
+    await api.writeNote({ rel: o.rel, title: o.meta.title, category: o.meta.category, tags: o.meta.tags, summary: o.meta.summary, html, md: htmlToMarkdown(html) });
+    if (open === o) setSaved('已儲存');
+  } catch (e) {
+    o.dirty = true;
+    setSaved('沒有存成功');
+    fail(e);
+  }
+}
+function touch() {
+  if (!open) return;
+  open.dirty = true;
+  setSaved('儲存中');
+  clearTimeout(open.timer);
+  open.timer = setTimeout(flush, 800);
+}
+async function closeOpen() {
+  await flush();
+  open?.ed.destroy();
+  open = null;
+  hideBubble();
+}
+
+// 離開目前畫面前：筆記先存好；整理結果還沒存檔就先問
 async function leaveOk() {
   if (busy) return false;
-  if (editing?.dirty && !(await showDialog({ title: '放棄還沒儲存的修改？', message: '這份筆記有修改還沒儲存。', confirmText: '放棄修改', danger: true }))) return false;
   if (P && !(await showDialog({ title: '離開整理結果？', message: '整理結果還沒存檔。離開後隨手記會保持原樣，可以之後再整理。', confirmText: '離開，不存檔', danger: true }))) return false;
-  editing = null;
   P = null;
+  await closeOpen();
   return true;
 }
 
@@ -36,8 +198,73 @@ async function go(next) {
 }
 
 // ---------- 側欄 ----------
+function setCollapsed(on) {
+  document.body.classList.toggle('side-collapsed', on);
+  try {
+    localStorage.setItem('qn.sideCollapsed', on ? '1' : '');
+  } catch {}
+}
+const collapsed = () => document.body.classList.contains('side-collapsed');
+
 function navItem(active, iconName, title, extra, onClick) {
   return el('button', { class: 'nav-item' + (active ? ' is-active' : ''), onclick: onClick }, iconName ? el('span', { html: icon(iconName) }) : null, el('span', { class: 't', textContent: title }), extra || null);
+}
+
+async function moveNote(rel, category) {
+  try {
+    const wasOpen = open?.rel === rel;
+    if (wasOpen) await closeOpen();
+    const next = await api.relocateNote(rel, { category });
+    await reload();
+    if (wasOpen || view.rel === rel) {
+      view = { type: 'note', rel: next };
+      render();
+    }
+  } catch (e) {
+    fail(e);
+  }
+}
+
+function noteMenu(note) {
+  const others = categories().filter((c) => c !== note.category);
+  return [
+    { label: '開啟', onPick: () => go({ type: 'note', rel: note.rel }) },
+    { label: '在檔案總管中顯示', onPick: () => api.revealNote(note.rel) },
+    { label: '複製內容', hint: '複製成 Markdown 文字', onPick: () => copyNote(note.rel) },
+    { separator: true },
+    { label: '改名', onPick: () => renameNote(note) },
+    { label: '移到其他分類', children: [
+      ...others.map((c) => ({ label: c, onPick: () => moveNote(note.rel, c) })),
+      ...(others.length ? [{ separator: true }] : []),
+      { label: '新的分類', onPick: async () => {
+        const v = await showDialog({ title: `把「${note.title}」移到新的分類`, fields: [{ name: 'category', label: '分類名稱' }], confirmText: '移過去' });
+        if (v && v.category) moveNote(note.rel, v.category);
+      } },
+    ] },
+    { separator: true },
+    { label: '刪除', hint: '30 天內可以從「最近刪除」還原', danger: true, onPick: () => removeNote(note) },
+  ];
+}
+
+function categoryMenu(cat) {
+  return [
+    { label: '改分類名稱', onPick: async () => {
+      const v = await showDialog({ title: '改分類名稱', fields: [{ name: 'name', label: '分類名稱', value: cat }], confirmText: '儲存' });
+      if (!v || !v.name || v.name === cat) return;
+      try {
+        const rel = open?.rel;
+        const title = open?.meta.title;
+        await closeOpen();
+        await api.renameCategory(cat, v.name);
+        await reload();
+        if (rel) view = { type: 'note', rel: lib.notes.find((n) => n.title === title)?.rel };
+        render();
+      } catch (e) {
+        fail(e);
+      }
+    } },
+    { label: '在檔案總管中顯示', onPick: () => api.revealCategory(cat) },
+  ];
 }
 
 function renderNav() {
@@ -54,32 +281,63 @@ function renderNav() {
   const n = pending().length;
   nav.append(navItem(view.type === 'pending' || view.type === 'preview', 'inbox', '待整理的隨手記', n ? el('span', { class: 'count', textContent: n, 'aria-label': `${n} 頁待整理` }) : null, () => go({ type: 'pending' })));
   nav.append(navItem(view.type === 'log', 'clock', '整理紀錄', null, () => go({ type: 'log' })));
+  if (lib.trash.length) nav.append(navItem(view.type === 'trash', 'trash', '最近刪除', el('small', { textContent: lib.trash.length }), () => go({ type: 'trash' })));
   let cat = null;
   for (const note of lib.notes) {
-    if (note.category !== cat) nav.append(el('div', { class: 'nav-group', textContent: (cat = note.category) }));
-    nav.append(navItem(view.type === 'note' && view.rel === note.rel, null, note.title, el('small', { textContent: note.updated.slice(5) }), () => go({ type: 'note', rel: note.rel })));
+    if (note.category !== cat) {
+      const name = (cat = note.category);
+      const head = el('div', { class: 'nav-group', textContent: name });
+      head.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        showMenu({ x: e.clientX, y: e.clientY }, categoryMenu(name));
+      });
+      // 把筆記拖到分類名稱上就會移過去
+      head.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        head.classList.add('is-drop');
+      });
+      head.addEventListener('dragleave', () => head.classList.remove('is-drop'));
+      head.addEventListener('drop', (e) => {
+        e.preventDefault();
+        head.classList.remove('is-drop');
+        const rel = e.dataTransfer.getData('text/qn-note');
+        if (rel && lib.notes.find((x) => x.rel === rel)?.category !== name) moveNote(rel, name);
+      });
+      nav.append(head);
+    }
+    const item = navItem(view.type === 'note' && view.rel === note.rel, null, note.title, el('small', { textContent: note.updated.slice(5) }), () => go({ type: 'note', rel: note.rel }));
+    item.draggable = true;
+    item.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/qn-note', note.rel));
+    item.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      showMenu({ x: e.clientX, y: e.clientY }, noteMenu(note));
+    });
+    nav.append(item);
   }
 }
 
 // ---------- 畫面骨架 ----------
-function frame({ title, meta, actions = [], band, notice, tools, body, foot }) {
+function frame({ title, meta, actions = [], band, notice, body, foot }) {
   main.textContent = '';
-  const top = el('div', { class: 'topbar' }, el('b', { textContent: title }), el('span', { class: 'meta grow', textContent: meta || '' }), ...actions);
-  main.append(top);
+  const expand = el('button', { class: 'iconbtn side-expand', 'aria-label': '展開側邊欄', html: icon('sidebar'), onclick: () => setCollapsed(false) });
+  main.append(el('div', { class: 'topbar' }, expand, el('b', { textContent: title }), el('span', { class: 'meta grow', textContent: meta || '' }), ...actions));
   if (band) main.append(band);
   if (notice) main.append(el('div', { class: 'notice' }, el('span', { html: icon('alert') }), el('span', { textContent: notice })));
-  if (tools) main.append(tools);
   main.append(el('div', { class: 'scroll' }, body));
   if (foot) main.append(foot);
 }
 const center = (...kids) => el('div', { class: 'center' }, ...kids);
 
 function render() {
+  hideBubble();
+  pv?.destroy();
+  pv = null;
   renderNav();
   if (view.type === 'working') return frame({ title: '整理中', body: center(el('span', { class: 'spinner' }), el('h2', { id: 'workMsg', textContent: view.message || '正在整理' }), el('p', { textContent: '視內容多寡，可能需要一兩分鐘。' })) });
   if (view.type === 'preview' && P) return renderPreview();
   if (view.type === 'log') return renderLog();
-  if (view.type === 'note') return renderNoteView(view.rel);
+  if (view.type === 'trash') return renderTrash();
+  if (view.type === 'note' && view.rel) return renderNoteView(view.rel);
   renderPending();
 }
 
@@ -146,8 +404,7 @@ async function startOrganize({ scope, pageId }) {
 
 // 目前這一份在畫面上的內容先收起來，切換分頁或存檔前呼叫
 function stash() {
-  const ed = document.querySelector('#pvNote');
-  if (ed && P) P.results[P.cur].edited = readNoteHtml(ed);
+  if (pv && P) P.results[P.cur].edited = htmlOf(pv);
 }
 const anyDirty = () => P.results.some((r) => r.dirty);
 const confirmRedo = () => !anyDirty() || showDialog({ title: '重新整理會蓋掉你的修改', message: '你在預覽裡改過的文字會被新的整理結果取代。', confirmText: '重新整理', danger: true });
@@ -168,7 +425,7 @@ async function redo(index, group) {
 
 async function retarget(title, category) {
   const r = P.results[P.cur];
-  if (sameTitle(title, r.title)) return;
+  if (sameTitle(title, r.title) && !r.saveAs) return;
   if (!(await confirmRedo())) return render();
   const other = P.results.findIndex((x, i) => i !== P.cur && sameTitle(x.title, title));
   if (other >= 0) {
@@ -204,6 +461,22 @@ async function changeLevel(level) {
   render();
 }
 
+// 另存：整理結果存成獨立的新筆記，原本的筆記不動
+async function saveAsNew() {
+  const r = P.results[P.cur];
+  const v = await showDialog({
+    title: '另存成新筆記',
+    message: '整理結果會存成獨立的一份，原本的筆記保持不變。存檔後可以在筆記本裡瀏覽和編輯。',
+    fields: [{ name: 'title', label: '新筆記的名稱', value: `${r.title}（${new Date().toISOString().slice(5, 10)} 整理）` }, { name: 'category', label: '分類', value: r.category }],
+    confirmText: '改成另存',
+  });
+  if (!v || !v.title) return;
+  if (lib.notes.some((n) => sameTitle(n.title, v.title)) || P.results.some((x, i) => i !== P.cur && sameTitle(x.title, v.title))) return toast(`已經有一份叫「${v.title}」的筆記，請換個名稱。`, { kind: 'error' });
+  stash();
+  Object.assign(r, { rel: null, title: v.title, category: v.category || r.category, isNew: true, saveAs: true, oldHtml: '' });
+  render();
+}
+
 function renderPreview() {
   const r = P.results[P.cur];
   const many = P.results.length > 1;
@@ -212,7 +485,7 @@ function renderPreview() {
     label: '歸到哪個主題',
     value: r.title,
     options: () => [
-      ...(lib.notes.some((n) => sameTitle(n.title, r.title)) ? [] : [{ value: r.title, label: r.title, hint: '新主題' }]),
+      ...(lib.notes.some((n) => sameTitle(n.title, r.title)) ? [] : [{ value: r.title, label: r.title, hint: r.saveAs ? '另存的新筆記' : '新主題' }]),
       ...lib.notes.map((n) => ({ value: n.title, label: n.title, hint: n.category })),
       { separator: true },
       { value: '', label: '建立新主題', action: async () => {
@@ -243,29 +516,26 @@ function renderPreview() {
     } })));
     band.append(tabs);
   }
-  band.append(el('span', { class: 'lbl', textContent: '歸到' }), topic.el, el('span', { class: 'badge' + (r.isNew ? ' is-new' : ''), textContent: r.isNew ? '新主題' : '併入現有筆記' }), el('span', { class: 'lbl', textContent: r.category }), el('span', { class: 'grow' }), el('span', { class: 'lbl', textContent: '整理方式' }), level.el);
+  band.append(el('span', { class: 'lbl', textContent: '歸到' }), topic.el, el('span', { class: 'badge' + (r.isNew ? ' is-new' : ''), textContent: r.saveAs ? '另存成新筆記' : r.isNew ? '新主題' : '併入現有筆記' }), el('span', { class: 'lbl', textContent: r.category }), el('span', { class: 'grow' }), el('span', { class: 'lbl', textContent: '整理方式' }), level.el);
 
-  const note = el('div', { class: 'note marks', id: 'pvNote' });
-  renderNote(note, r.edited ?? r.html, lib.dataDir);
-  const added = markNew(note, r.oldHtml);
-  makeEditable(note, () => (r.dirty = true));
-  bindTodo(note, () => (r.dirty = true));
-
-  const msg = r.isNew ? '這是新主題，內容全部是這次整理出來的。可以直接點進去修改。' : added ? '綠色是這次新增的內容。可以直接點進去修改。' : '可以直接點進去修改。';
+  const host = el('div');
+  const msg = r.saveAs ? '會存成獨立的新筆記，原本的筆記不動。可以直接點進去修改。' : r.isNew ? '這是新主題，內容全部是這次整理出來的。可以直接點進去修改。' : '綠色是這次新增的內容。可以直接點進去修改，按右鍵有更多功能。';
   frame({
     title: '整理結果',
     meta: many ? `${P.results.length} 份筆記` : '',
     band,
     notice: r.fallback ? 'AI 合併時漏了原本筆記的內容，所以沒有採用它的版本。原本的筆記保持不變，新內容以原文附在最後，你可以自己調整位置。' : '',
-    body: el('div', { class: 'sheet' }, el('div', { class: 'note' }, el('h1', { textContent: r.title })), note),
+    body: el('div', { class: 'sheet' }, el('div', { class: 'note' }, el('h1', { textContent: r.title })), host),
     foot: el('div', { class: 'footbar' }, el('span', { class: 'msg', textContent: msg }),
       el('button', { class: 'btn', textContent: '取消，先不整理', onclick: () => {
         P = null;
         view = { type: 'pending' };
         render();
       } }),
+      r.isNew ? null : el('button', { class: 'btn', textContent: '另存成新筆記', onclick: saveAsNew }),
       el('button', { class: 'btn btn-primary', textContent: many ? `全部存檔（${P.results.length} 份）` : '存檔', onclick: () => commit().catch(fail) })),
   });
+  pv = mountEditor(host, { html: r.edited ?? r.html, oldHtml: r.oldHtml, onUpdate: () => (r.dirty = true) });
 }
 
 async function commit() {
@@ -285,6 +555,7 @@ async function commit() {
 async function undo() {
   if (!(await showDialog({ title: '復原最近一次整理？', message: '那次整理寫入的筆記會回到整理前的樣子，隨手記的頁面會放回去。', confirmText: '復原' }))) return;
   try {
+    await closeOpen();
     await api.undo();
     await reload();
     view = { type: 'pending' };
@@ -295,7 +566,7 @@ async function undo() {
   }
 }
 
-// ---------- 整理紀錄 ----------
+// ---------- 整理紀錄、最近刪除 ----------
 function renderLog() {
   const box = el('div', { class: 'listing' });
   let day = '';
@@ -312,12 +583,48 @@ function renderLog() {
   });
 }
 
-// ---------- 筆記 ----------
-async function saveNote(rel, meta, html) {
-  return api.writeNote({ rel, title: meta.title, category: meta.category, tags: meta.tags, summary: meta.summary, html, md: htmlToMarkdown(html) });
+function renderTrash() {
+  const box = el('div', { class: 'listing' }, el('p', { textContent: '刪除的筆記會在這裡保留 30 天，之後自動清掉。' }));
+  for (const t of lib.trash) {
+    const left = Math.max(1, 30 - Math.floor((Date.now() - new Date(t.deletedAt).getTime()) / 86400000));
+    box.append(el('div', { class: 'card' }, el('div', { class: 'card-head' },
+      el('span', { class: 'grow' }, el('b', { class: 'trash-title', textContent: t.title }), el('span', { textContent: `　${t.category}，還會保留 ${left} 天` })),
+      el('button', { class: 'btn btn-sm', textContent: '還原', onclick: async () => {
+        try {
+          const rel = await api.restoreTrash(t.id);
+          await reload();
+          view = { type: 'note', rel };
+          render();
+          toast('筆記已還原');
+        } catch (e) {
+          fail(e);
+        }
+      } }),
+      el('button', { class: 'btn btn-sm', textContent: '永久刪除', onclick: async () => {
+        if (!(await showDialog({ title: `永久刪除「${t.title}」？`, message: '刪除後無法還原。', confirmText: '永久刪除', danger: true }))) return;
+        await api.purgeTrash(t.id).catch(fail);
+        await reload();
+        if (!lib.trash.length) view = { type: 'pending' };
+        render();
+      } }))));
+  }
+  frame({ title: '最近刪除', meta: `${lib.trash.length} 份`, body: box });
 }
 
-async function renderNoteView(rel, startEditing = false) {
+// ---------- 筆記 ----------
+async function copyNote(rel) {
+  try {
+    if (open?.rel === rel) await flush();
+    const n = await api.readNote(rel);
+    await navigator.clipboard.writeText(`# ${n.meta.title}\n\n${htmlToMarkdown(sanitize(n.html))}`);
+    toast('已複製成 Markdown 文字');
+  } catch (e) {
+    fail(e);
+  }
+}
+
+async function renderNoteView(rel) {
+  if (open) await closeOpen();
   let note;
   try {
     note = await api.readNote(rel);
@@ -325,108 +632,63 @@ async function renderNoteView(rel, startEditing = false) {
     view = { type: 'pending' };
     return render();
   }
+  if (view.rel !== rel) return; // 讀檔期間使用者已經切到別的畫面
   const meta = { ...lib.notes.find((n) => n.rel === rel), ...note.meta };
-  const body = el('div', { class: 'note' });
-  renderNote(body, note.html, lib.dataDir);
-  body.addEventListener('click', (e) => {
-    const a = e.target.closest('a[href]');
-    if (a) {
-      e.preventDefault();
-      if (!editing) api.openExternal(a.getAttribute('href'));
-    }
-  });
-  bindTodo(body, async () => {
-    if (editing) return (editing.dirty = true);
-    try {
-      await saveNote(rel, meta, readNoteHtml(body)); // 檢視時勾待辦，直接存
-    } catch (e) {
-      fail(e);
-    }
-  });
-  const sheet = el('div', { class: 'sheet' }, el('div', { class: 'note' }, el('h1', { textContent: meta.title })), meta.tags?.length ? el('div', { class: 'tags' }, ...meta.tags.map((t) => el('span', { class: 'tag', textContent: t }))) : null, body);
+  const host = el('div');
+  const sheet = el('div', { class: 'sheet' }, el('div', { class: 'note' }, el('h1', { textContent: meta.title })), meta.tags?.length ? el('div', { class: 'tags' }, ...meta.tags.map((t) => el('span', { class: 'tag', textContent: t }))) : null, host);
 
-  const show = () => {
-    const isEdit = editing?.rel === rel;
-    sheet.classList.toggle('is-editing', isEdit);
-    let tools = null;
-    let actions;
-    if (isEdit) {
-      tools = el('div', { class: 'tools' });
-      buildToolbar(tools, body, () => (editing.dirty = true));
-      if (!body.children.length) body.append(el('p', { html: '<br>' }));
-      makeEditable(body, () => (editing.dirty = true));
-      actions = [
-        el('button', { class: 'btn', textContent: '取消', onclick: async () => {
-          if (editing.dirty && !(await showDialog({ title: '放棄還沒儲存的修改？', confirmText: '放棄修改', danger: true }))) return;
-          editing = null;
-          renderNoteView(rel);
-        } }),
-        el('button', { class: 'btn btn-primary', textContent: '儲存筆記', onclick: async () => {
-          try {
-            await saveNote(rel, meta, readNoteHtml(body));
-            editing = null;
-            await reload();
-            renderNoteView(rel);
-            toast('筆記已儲存');
-          } catch (e) {
-            fail(e);
-          }
-        } }),
-      ];
-    } else {
-      const more = el('button', { class: 'iconbtn', 'aria-label': '更多動作', 'aria-haspopup': 'menu', html: icon('more') });
-      more.addEventListener('click', () => showMenu(more, [
-        { label: '改名或換分類', onPick: () => renameNote(rel, meta, note.html) },
-        { label: '在資料夾中顯示', onPick: () => api.revealNote(rel) },
-        { separator: true },
-        { label: '刪除這份筆記', danger: true, onPick: () => removeNote(rel, meta) },
-      ], { align: 'right' }));
-      actions = [
-        el('button', { class: 'btn', textContent: '複製內容', onclick: async () => {
-          try {
-            await navigator.clipboard.writeText(`# ${meta.title}\n\n${htmlToMarkdown(readNoteHtml(body))}`);
-            toast('已複製成 Markdown 文字');
-          } catch (e) {
-            fail(e);
-          }
-        } }),
-        el('button', { class: 'btn btn-primary', textContent: '編輯', onclick: () => {
-          editing = { rel, dirty: false };
-          show();
-          body.focus();
-        } }),
-        more,
-      ];
-    }
-    frame({ title: isEdit ? '編輯中' : meta.category, meta: isEdit ? '只要改內容，排版用上面的按鈕切換' : `更新於 ${meta.updated || ''}`, actions, tools, body: sheet });
-  };
-  if (startEditing) editing = { rel, dirty: false };
-  show();
+  const undoBtn = el('button', { class: 'iconbtn', 'aria-label': '復原', 'data-tip': '復原 Ctrl+Z', html: icon('undo'), onclick: () => open?.ed.run('undo') });
+  const redoBtn = el('button', { class: 'iconbtn', 'aria-label': '重做', 'data-tip': '重做 Ctrl+Y', html: icon('redo'), onclick: () => open?.ed.run('redo') });
+  const more = el('button', { class: 'iconbtn', 'aria-label': '更多動作', 'aria-haspopup': 'menu', html: icon('more') });
+  more.addEventListener('click', () => showMenu(more, noteMenu(meta).slice(1), { align: 'right' }));
+  frame({
+    title: meta.category,
+    meta: `更新於 ${meta.updated || ''}`,
+    actions: [el('span', { class: 'save-state', id: 'saveState', role: 'status' }), undoBtn, redoBtn, more],
+    body: sheet,
+  });
+  const ed = mountEditor(host, {
+    html: note.html,
+    placeholder: '直接開始打字。行首打 ## 加空白是小節，- 加空白是清單，[ ] 加空白是待辦。按右鍵有更多功能。',
+    onUpdate: () => {
+      touch();
+      undoBtn.disabled = !ed.can('undo');
+      redoBtn.disabled = !ed.can('redo');
+    },
+  });
+  undoBtn.disabled = redoBtn.disabled = true;
+  open = { rel, meta, ed, dirty: false, timer: null };
 }
 
-async function renameNote(rel, meta, html) {
-  const v = await showDialog({ title: '改名或換分類', fields: [{ name: 'title', label: '主題名稱', value: meta.title }, { name: 'category', label: '分類', value: meta.category }], confirmText: '儲存' });
-  if (!v || !v.title) return;
-  const clash = lib.notes.find((n) => n.rel !== rel && sameTitle(n.title, v.title));
+async function renameNote(note) {
+  const v = await showDialog({ title: '改名', fields: [{ name: 'title', label: '主題名稱', value: note.title }], confirmText: '儲存' });
+  if (!v || !v.title || v.title === note.title) return;
+  const clash = lib.notes.find((n) => n.rel !== note.rel && sameTitle(n.title, v.title));
   if (clash) return toast(`已經有一份叫「${clash.title}」的筆記，請換個名稱。`, { kind: 'error' });
   try {
-    const next = await saveNote(rel, { ...meta, title: v.title, category: v.category || meta.category }, html);
+    const wasOpen = open?.rel === note.rel;
+    if (wasOpen) await closeOpen();
+    const next = await api.relocateNote(note.rel, { title: v.title });
     await reload();
-    view = { type: 'note', rel: next };
-    render();
+    if (wasOpen || view.rel === note.rel) {
+      view = { type: 'note', rel: next };
+      render();
+    }
   } catch (e) {
     fail(e);
   }
 }
 
-async function removeNote(rel, meta) {
-  if (!(await showDialog({ title: `刪除「${meta.title}」？`, message: '筆記會從筆記本移除。資料夾的 .history 裡會留一份備份。', confirmText: '刪除這份筆記', danger: true }))) return;
+async function removeNote(note) {
+  if (!(await showDialog({ title: `刪除「${note.title}」？`, message: '筆記會移到「最近刪除」，30 天內可以還原。', confirmText: '刪除這份筆記', danger: true }))) return;
   try {
-    await api.deleteNote(rel);
+    const wasOpen = open?.rel === note.rel;
+    if (wasOpen) await closeOpen();
+    await api.deleteNote(note.rel);
     await reload();
-    view = { type: 'pending' };
+    if (wasOpen || view.rel === note.rel) view = { type: 'pending' };
     render();
-    toast('筆記已刪除');
+    toast('筆記已移到「最近刪除」');
   } catch (e) {
     fail(e);
   }
@@ -435,18 +697,20 @@ async function removeNote(rel, meta) {
 async function newNote() {
   if (!(await leaveOk())) return;
   const v = await showDialog({ title: '新增主題', fields: [{ name: 'title', label: '主題名稱', placeholder: '例如：VPN 連線問題' }, { name: 'category', label: '分類', placeholder: '例如：IT 環境', value: lib.notes[0]?.category || '' }], confirmText: '建立並開始寫' });
-  if (!v || !v.title) return;
+  if (!v || !v.title) return render();
   const clash = lib.notes.find((n) => sameTitle(n.title, v.title));
   if (clash) {
     toast(`已經有「${clash.title}」這份筆記，直接幫你打開。`);
-    return go({ type: 'note', rel: clash.rel });
+    view = { type: 'note', rel: clash.rel };
+    return render();
   }
   try {
     const rel = await api.writeNote({ title: v.title, category: v.category, tags: [], summary: '', html: '', md: '' });
     await reload();
     view = { type: 'note', rel };
     renderNav();
-    renderNoteView(rel, true);
+    await renderNoteView(rel);
+    open?.ed.focus();
   } catch (e) {
     fail(e);
   }
@@ -464,6 +728,18 @@ $('search').addEventListener('input', () => {
 });
 $('btnNew').addEventListener('click', newNote);
 $('btnSettings').addEventListener('click', () => api.openSettings());
+$('btnCollapse').addEventListener('click', () => setCollapsed(true));
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && e.key === '\\') {
+    e.preventDefault();
+    setCollapsed(!collapsed());
+  }
+});
+document.addEventListener('scroll', () => bubbleFor && showBubble(bubbleFor), true); // 捲動時工具列跟著選取的文字走
+addEventListener('blur', flush);
+addEventListener('beforeunload', () => {
+  flush();
+});
 
 api.onProgress((p) => {
   const m = $('workMsg');
@@ -471,7 +747,7 @@ api.onProgress((p) => {
 });
 api.onDataChanged(async () => {
   await reload();
-  if (busy || P || editing) return;
+  if (busy || P || open) return;
   if (view.type === 'note' && !lib.notes.some((n) => n.rel === view.rel)) view = { type: 'pending' };
   if (view.type !== 'note') render();
 });
@@ -480,6 +756,9 @@ api.onCommand((cmd) => {
   else if (cmd.type === 'open') go({ type: 'note', rel: cmd.rel });
 });
 
+try {
+  if (localStorage.getItem('qn.sideCollapsed')) setCollapsed(true);
+} catch {}
 reload().then(() => {
   if (busy || P) return;
   if (!pending().length && lib.notes.length) view = { type: 'note', rel: lib.notes[0].rel };

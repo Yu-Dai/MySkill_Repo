@@ -49,9 +49,10 @@ function render() {
 
 async function load(keepId) {
   const r = await api.listPages();
+  // 等待期間使用者可能已經翻頁，所以這時候才看目前在哪一頁
+  const want = keepId || page()?.id || r.lastPage;
   pages = r.pages;
   dataDir = r.dataDir;
-  const want = keepId || r.lastPage;
   cur = Math.max(0, pages.findIndex((p) => p.id === want));
   render();
   status('');
@@ -159,9 +160,38 @@ $('btnMore').addEventListener('click', () =>
   ], { align: 'right' })
 );
 
+// 讓殼層知道隨手記是不是正在使用：快捷鍵要靠這個決定是收起還是叫出來
+addEventListener('focus', () => api.stickyFocus(true));
+addEventListener('blur', () => api.stickyFocus(false));
+if (document.hasFocus()) api.stickyFocus(true);
+
+// 拖右下角的把手調整視窗大小
+const grip = $('grip');
+let resizing = null;
+let resizeQueued = false;
+grip.addEventListener('pointerdown', (e) => {
+  resizing = { x: e.screenX, y: e.screenY, w: innerWidth, h: innerHeight, nw: innerWidth, nh: innerHeight };
+  grip.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+grip.addEventListener('pointermove', (e) => {
+  if (!resizing) return;
+  resizing.nw = resizing.w + e.screenX - resizing.x;
+  resizing.nh = resizing.h + e.screenY - resizing.y;
+  if (resizeQueued) return;
+  resizeQueued = true;
+  requestAnimationFrame(() => {
+    resizeQueued = false;
+    if (resizing) api.resizeSticky(Math.round(resizing.nw), Math.round(resizing.nh));
+  });
+});
+const endResize = () => (resizing = null);
+grip.addEventListener('pointerup', endResize);
+grip.addEventListener('pointercancel', endResize);
+
 api.onStickyShown(() => text.focus());
 api.onDataChanged(() => {
-  if (!dirty) load(page()?.id);
+  if (!dirty) load();
 });
 api.onProgress((p) => p.message && status(p.message));
 load().then(() => text.focus());

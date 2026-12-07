@@ -1,16 +1,11 @@
 {
   "name": "quicknote",
-  "productName": "QuickNote",
-  "version": "0.3.0",
-  "description": "浮動隨手記 + AI 主題式筆記整理",
-  "main": "src/main.js",
+  "version": "0.4.0",
+  "description": "QuickNote 的編輯器打包工具（只有修改 editor/ 時才需要 Node）",
   "license": "MIT",
   "scripts": {
-    "start": "electron .",
-    "test": "node test/core.test.js",
-    "check": "node ../sam-brand/scripts/check.js src/ui",
-    "dist": "electron-builder --win portable",
-    "build:editor": "esbuild src/editor/index.js --bundle --minify --format=iife --target=chrome120 --legal-comments=none --outfile=src/ui/vendor/editor.js"
+    "check": "node ../sam-brand/scripts/check.js ui",
+    "build:editor": "esbuild editor/index.js --bundle --minify --format=iife --target=chrome120 --legal-comments=none --outfile=ui/vendor/editor.js"
   },
   "devDependencies": {
     "@tiptap/core": "^2.27.3",
@@ -25,21 +20,6 @@
     "@tiptap/extension-task-list": "^2.27.3",
     "@tiptap/pm": "^2.27.3",
     "@tiptap/starter-kit": "^2.27.3",
-    "electron": "^33.2.0",
-    "electron-builder": "^25.1.8",
     "esbuild": "^0.28.2"
-  },
-  "build": {
-    "appId": "local.quicknote",
-    "files": [
-      "src/**/*",
-      "package.json"
-    ],
-    "win": {
-      "icon": "src/ui/assets/logo.png"
-    },
-    "portable": {
-      "artifactName": "QuickNote.exe"
-    }
   }
 }

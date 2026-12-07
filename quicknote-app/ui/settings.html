@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self'; connect-src 'self'">
 <title>QuickNote 設定</title>
 <link rel="stylesheet" href="assets/sam-brand.css">
 <link rel="stylesheet" href="app.css">
@@ -10,11 +10,18 @@
 <body class="settings">
   <header class="settings-head"><img class="logo" src="assets/logo.png" alt=""><span>設定</span></header>
   <main class="settings-body">
-    <h2>AI 連線</h2>
-    <div class="field"><label class="label" for="apiBase">API 網址</label><input class="input" id="apiBase" spellcheck="false" placeholder="https://你的公司網域/v1"><span class="hint">OpenAI 相容格式，填到 /v1 為止。</span></div>
+    <h2>模型</h2>
+    <div class="field"><label class="label" for="apiBase">模型 URL</label><input class="input" id="apiBase" spellcheck="false" placeholder="https://你的公司網域/v1"><span class="hint">OpenAI 相容格式，只填到 /v1 這一層。連線時不經過代理伺服器。</span></div>
     <div class="field"><label class="label" for="model">模型名稱</label><input class="input" id="model" spellcheck="false" placeholder="公司提供的模型 ID"></div>
-    <div class="field"><label class="label" for="apiKey">API Key</label><input class="input" id="apiKey" type="password" autocomplete="off"><span class="hint">用 Windows 帳號加密後存在這台電腦，不會寫進筆記資料夾。</span></div>
-    <label class="switch"><input class="switch-input" type="checkbox" id="vision"><span class="track"></span>把貼上的圖片一起送給 AI 看</label>
+    <div class="field"><label class="label" for="apiKey">API Key</label><input class="input" id="apiKey" type="password" autocomplete="off"><span class="hint" id="keyHint"></span></div>
+    <div class="field"><label class="label" for="apiKeyHeader">API Key Header</label><input class="input" id="apiKeyHeader" spellcheck="false" placeholder="留空表示用 Authorization: Bearer"><span class="hint">公司的閘道要求把金鑰放在特定 header（例如 api-key）時才填。</span></div>
+    <div class="row">
+      <div class="field"><label class="label" for="contextLength">Context length</label><input class="input" id="contextLength" inputmode="numeric" spellcheck="false" placeholder="不確定可以留空"></div>
+      <div class="field"><label class="label" for="maxOutputTokens">Max output tokens</label><input class="input" id="maxOutputTokens" inputmode="numeric" spellcheck="false" placeholder="不確定可以留空"></div>
+    </div>
+    <span class="hint">有填的話，筆記太長時會改成只附加新內容，不讓模型重寫整份。</span>
+    <div class="field"><label class="label" for="timeoutSeconds">模型沒有回應時，等多久放棄（秒）</label><input class="input" id="timeoutSeconds" inputmode="numeric" spellcheck="false"><span class="hint">超過這個時間沒收到任何資料就放棄，並自動重試一次。</span></div>
+    <label class="switch"><input class="switch-input" type="checkbox" id="vision"><span class="track"></span>這個模型看得懂圖片（把貼上的圖片一起送給它）</label>
 
     <h2>整理方式</h2>
     <div class="field"><span class="label" id="lblLevel">預設的整理程度</span><div id="levelSlot"></div><span class="hint" id="levelHint"></span></div>
@@ -33,6 +40,7 @@
     <button class="btn" id="btnTest" type="button">測試連線</button>
     <button class="btn btn-primary" id="btnSave" type="button">儲存設定</button>
   </footer>
+  <script src="bridge.js"></script>
   <script src="common.js"></script>
   <script src="settings.js"></script>
 </body>

@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' file: data: blob:; font-src 'self'; connect-src 'self'">
 <title>QuickNote 筆記本</title>
 <link rel="stylesheet" href="assets/sam-brand.css">
 <link rel="stylesheet" href="note.css">
@@ -20,6 +20,7 @@
   </aside>
   <section class="main" id="main"></section>
   <script src="vendor/editor.js"></script>
+  <script src="bridge.js"></script>
   <script src="common.js"></script>
   <script src="notebook.js"></script>
 </body>

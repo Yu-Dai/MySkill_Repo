@@ -1,0 +1,228 @@
+"""介面頁面可以呼叫的方法（pywebview 的 js_api）。每個公開方法對應 ui/bridge.js 裡的一個 api.名稱。
+
+這一層只做轉接與防呆：每個方法都回傳 {"ok": True, "data": …} 或 {"ok": False, "error": "給使用者看的訊息"}，
+任何例外都要變成後者，不能讓頁面的 Promise 無聲無息地失敗。
+"""
+from __future__ import annotations
+
+import functools
+import logging
+from typing import Any, Callable
+
+from . import osutil
+from .core import WINDOW_STICKY, AppCore
+from .modelclient import ModelError
+
+log = logging.getLogger("quicknote")
+
+
+def _exposed(locked: bool = True) -> Callable[[Callable[..., Any]], Callable[..., dict[str, Any]]]:
+    """locked：執行時是否排隊。會等模型或等使用者的方法不排隊，否則整個介面會被卡住。"""
+
+    def wrap(method: Callable[..., Any]) -> Callable[..., dict[str, Any]]:
+        @functools.wraps(method)
+        def call(self: "Api", *args: Any) -> dict[str, Any]:
+            try:
+                if locked:
+                    with self._core.lock:
+                        return {"ok": True, "data": method(self, *args)}
+                return {"ok": True, "data": method(self, *args)}
+            except (ModelError, ValueError) as err:
+                return {"ok": False, "error": str(err)}
+            except Exception as err:  # noqa: BLE001 - 見模組說明
+                log.exception("%s 失敗", method.__name__)
+                return {"ok": False, "error": f"發生未預期的錯誤：{err}"}
+
+        return call
+
+    return wrap
+
+
+class Api:
+    def __init__(self, core: AppCore) -> None:
+        # 底線開頭：pywebview 只會把不是底線開頭的成員暴露給頁面。
+        self._core = core
+
+    # ---------- 隨手記 ----------
+
+    @_exposed()
+    def list_pages(self) -> dict[str, Any]:
+        core = self._core
+        return {"pages": core.store.list_pages(), "lastPage": core.settings.last_page, "dataDir": str(core.store.root)}
+
+    @_exposed()
+    def add_page(self) -> dict[str, Any]:
+        page = self._core.store.add_page()
+        self._core.changed()
+        return page
+
+    @_exposed()
+    def update_page(self, page_id: str, text: str) -> None:
+        self._core.store.update_page(str(page_id), text)
+        self._core.changed(skip=WINDOW_STICKY)  # 隨手記自己正在打字，不用通知它
+
+    @_exposed()
+    def add_images(self, page_id: str, data_urls: list[str]) -> dict[str, Any] | None:
+        page = self._core.store.add_images(str(page_id), data_urls if isinstance(data_urls, list) else [])
+        self._core.changed()
+        return page
+
+    @_exposed()
+    def remove_image(self, page_id: str, file: str) -> dict[str, Any] | None:
+        page = self._core.store.remove_image(str(page_id), str(file))
+        self._core.changed()
+        return page
+
+    @_exposed()
+    def delete_page(self, page_id: str) -> None:
+        self._core.store.delete_page(str(page_id))
+        self._core.changed()
+
+    @_exposed()
+    def remember_page(self, page_id: str) -> None:
+        if self._core.settings.last_page != str(page_id):
+            self._core.settings.last_page = str(page_id)
+            self._core.save_settings()
+
+    # ---------- 整理 ----------
+
+    @_exposed()
+    def request_organize(self, scope: str, page_id: str | None = None) -> None:
+        self._core.open_notebook({"type": "organize", "scope": str(scope), "pageId": page_id})
+
+    @_exposed(locked=False)
+    def organize(self, page_ids: list[str] | None, options: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self._core.organize(page_ids if isinstance(page_ids, list) else None, options)
+
+    @_exposed(locked=False)
+    def remerge(self, group: dict[str, Any], options: dict[str, Any] | None = None) -> dict[str, Any]:
+        if not isinstance(group, dict) or not isinstance(group.get("items"), list) or not isinstance(group.get("images"), list):
+            raise ValueError("重新整理需要的資料不完整，請取消後重新整理一次。")
+        return self._core.remerge(group, options)
+
+    @_exposed()
+    def commit(self, items: list[dict[str, Any]], page_ids: list[str]) -> list[dict[str, str]]:
+        saved = self._core.store.commit(items, page_ids)
+        self._core.changed()
+        return saved
+
+    @_exposed()
+    def undo(self) -> bool:
+        done = self._core.store.undo()
+        self._core.changed()
+        return done
+
+    # ---------- 筆記 ----------
+
+    @_exposed()
+    def list_notes(self) -> dict[str, Any]:
+        return self._core.notes_state()
+
+    @_exposed()
+    def read_note(self, rel: str) -> dict[str, Any]:
+        return self._core.store.read_note(str(rel))
+
+    @_exposed()
+    def write_note(self, note: dict[str, Any]) -> str:
+        rel = self._core.store.write_note(note)
+        self._core.changed()
+        return rel
+
+    @_exposed()
+    def delete_note(self, rel: str) -> None:
+        self._core.store.delete_note(str(rel))
+        self._core.changed()
+
+    @_exposed()
+    def relocate_note(self, rel: str, to: dict[str, Any]) -> str:
+        to = to if isinstance(to, dict) else {}
+        new_rel = self._core.store.relocate(str(rel), title=to.get("title"), category=to.get("category"))
+        self._core.changed()
+        return new_rel
+
+    @_exposed()
+    def rename_category(self, old: str, new: str) -> None:
+        self._core.store.rename_category(str(old), new)
+        self._core.changed()
+
+    @_exposed()
+    def search(self, query: str) -> list[dict[str, Any]]:
+        return self._core.store.search(query)
+
+    @_exposed()
+    def restore_trash(self, trash_id: str) -> str:
+        rel = self._core.store.restore_trash(str(trash_id))
+        self._core.changed()
+        return rel
+
+    @_exposed()
+    def purge_trash(self, trash_id: str) -> None:
+        self._core.store.purge_trash(str(trash_id))
+        self._core.changed()
+
+    @_exposed()
+    def add_asset(self, data_url: str) -> str | None:
+        return self._core.store.add_asset(data_url)
+
+    @_exposed()
+    def reveal_note(self, rel: str) -> None:
+        osutil.reveal_file(self._core.store.resolve_note(rel))
+
+    @_exposed()
+    def reveal_category(self, name: str) -> None:
+        osutil.open_folder(self._core.category_folder(name))
+
+    @_exposed(locked=False)
+    def read_clipboard(self) -> dict[str, str] | None:
+        return osutil.read_clipboard()
+
+    # ---------- 設定 ----------
+
+    @_exposed()
+    def get_config(self) -> dict[str, Any]:
+        return self._core.public_settings()
+
+    @_exposed()
+    def set_config(self, update: dict[str, Any]) -> dict[str, Any]:
+        return self._core.update_settings(update)
+
+    @_exposed(locked=False)
+    def pick_dir(self) -> str | None:
+        return self._core.ui.pick_folder(str(self._core.store.root))
+
+    @_exposed(locked=False)
+    def test_ai(self) -> str:
+        return self._core.test_model()
+
+    # ---------- 視窗 ----------
+
+    @_exposed()
+    def open_notebook(self, command: dict[str, Any] | None = None) -> None:
+        self._core.open_notebook(command if isinstance(command, dict) else None)
+
+    @_exposed()
+    def open_settings(self) -> None:
+        self._core.open_settings()
+
+    @_exposed()
+    def open_data_dir(self) -> None:
+        self._core.open_notes_folder()
+
+    @_exposed()
+    def open_external(self, url: str) -> None:
+        osutil.open_url(str(url))
+
+    @_exposed()
+    def hide_sticky(self) -> None:
+        self._core.ui.hide(WINDOW_STICKY)
+
+    @_exposed()
+    def sticky_focus(self, focused: bool) -> None:
+        self._core.set_sticky_focused(focused)
+
+    @_exposed()
+    def resize_sticky(self, width: Any, height: Any) -> None:
+        try:
+            self._core.ui.resize_sticky(int(width), int(height))
+        except (TypeError, ValueError):
+            pass

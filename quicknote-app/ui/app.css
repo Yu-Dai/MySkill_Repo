@@ -78,11 +78,10 @@ textarea.input { resize: vertical; line-height: 1.6; }
 
 /* ================= 隨手記 ================= */
 body.sticky { display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-strong); }
-.sticky-bar { -webkit-app-region: drag; display: flex; align-items: center; gap: 2px; padding: 6px 6px 6px 8px; background: var(--navy); color: var(--on-navy); }
-.sticky-bar > * { -webkit-app-region: no-drag; }
-.sticky-bar .logo { margin-right: 6px; -webkit-app-region: drag; }
-.sticky-bar .pager { font-size: 12.5px; font-variant-numeric: tabular-nums; min-width: 40px; text-align: center; color: var(--on-navy-2); -webkit-app-region: drag; }
-.sticky-bar .grow { -webkit-app-region: drag; align-self: stretch; }
+.sticky-bar { display: flex; user-select: none; align-items: center; gap: 2px; padding: 6px 6px 6px 8px; background: var(--navy); color: var(--on-navy); }
+.sticky-bar .logo { margin-right: 6px; }
+.sticky-bar .pager { font-size: 12.5px; font-variant-numeric: tabular-nums; min-width: 40px; text-align: center; color: var(--on-navy-2); }
+.sticky-bar .grow { align-self: stretch; }
 .sticky-bar .btn-primary { height: 30px; }
 .sticky-text { flex: 1; min-height: 0; border: 0; outline: none; resize: none; background: none; padding: 12px 14px; font-size: 15px; line-height: 1.65; }
 .sticky-text::placeholder { color: var(--ink-3); }
@@ -191,3 +190,9 @@ body.notebook.side-collapsed .side-expand { display: inline-grid; }
 .trash-title { color: var(--ink); font-size: 14px; }
 
 .ProseMirror:focus-visible { outline: none; }
+
+/* 隨手記沒有邊框，右下角的把手用來調整大小 */
+.sticky-foot { padding-right: 4px; }
+.sticky-grip { display: inline-grid; place-items: center; width: 22px; height: 22px; cursor: nwse-resize; color: var(--ink-3); touch-action: none; }
+.sticky-grip .icon { width: 16px; height: 16px; }
+.settings-body .row .field { flex: 1; min-width: 0; }

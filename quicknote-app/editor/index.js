@@ -275,6 +275,7 @@ function create({ element, html = '', oldHtml = '', placeholder = '', resolveIma
     ordered: () => c().toggleOrderedList().run(),
     todo: () => c().toggleTaskList().run(),
     code: () => c().toggleCodeBlock().run(),
+    insertHtml: (html) => c().insertContent(html).run(),
     // 清單項目不能直接包成框：先移出清單再包
     callout: (kind) => c().setCallout(kind).run() || ['listItem', 'taskItem'].some((li) => editor.can().liftListItem(li) && c().liftListItem(li).setCallout(kind).run()),
     bold: () => c().toggleBold().run(),

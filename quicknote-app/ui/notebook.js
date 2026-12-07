@@ -74,13 +74,31 @@ async function editLink(ed) {
   ed.run('link', v.href || null);
 }
 
+// 右鍵選單的貼上：瀏覽器不讓頁面自己觸發貼上，所以請殼層讀剪貼簿。圖片請用 Ctrl+V。
+async function pasteInto(ed, plain) {
+  let clip = null;
+  try {
+    clip = await api.readClipboard();
+    if (!clip) clip = { text: await navigator.clipboard.readText(), html: '' };
+  } catch {
+    clip = null;
+  }
+  if (!clip || (!clip.text && !clip.html)) return toast('剪貼簿裡沒有文字。要貼圖片請按 Ctrl+V。');
+  if (!plain && clip.html) ed.run('insertHtml', sanitize(clip.html));
+  else ed.run('insertHtml', clip.text.split(/\r?\n/).map((line) => `<p>${escapeHtml(line)}</p>`).join(''));
+}
+
 function contextItems(ed) {
   const ctx = ed.context();
   const items = [];
-  if (ctx.hasSelection) items.push({ label: '剪下', hint: 'Ctrl+X', onPick: () => api.editCommand('cut') }, { label: '複製', hint: 'Ctrl+C', onPick: () => api.editCommand('copy') });
+  const clip = (cmd) => () => {
+    ed.focus();
+    document.execCommand(cmd);
+  };
+  if (ctx.hasSelection) items.push({ label: '剪下', hint: 'Ctrl+X', onPick: clip('cut') }, { label: '複製', hint: 'Ctrl+C', onPick: clip('copy') });
   items.push(
-    { label: '貼上', hint: 'Ctrl+V', onPick: () => (ed.focus(), api.editCommand('paste')) },
-    { label: '貼成純文字', hint: 'Ctrl+Shift+V', onPick: () => (ed.focus(), api.editCommand('pastePlain')) },
+    { label: '貼上', hint: 'Ctrl+V', onPick: () => pasteInto(ed, false) },
+    { label: '貼成純文字', hint: 'Ctrl+Shift+V', onPick: () => pasteInto(ed, true) },
     { separator: true },
     { label: '把這一段轉成', hint: '小節、清單、待辦、程式碼、重點框', children: [
       { label: '內文', onPick: () => ed.run('paragraph') },

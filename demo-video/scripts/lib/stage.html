@@ -1,0 +1,115 @@
+<!doctype html><html lang="zh-Hant" translate="no"><head><meta charset="utf-8"><meta name="google" content="notranslate">
+<title>stage</title>
+<style>
+:root{--bg0:#0d1530;--bg1:#151b3d;--glow1:#3b5bdb;--glow2:#c92a2a;--glow3:#1098ad;--accent:#ff8787;--ink:#ffffff;--ink2:#dbe4ff}
+*{box-sizing:border-box}
+html,body{margin:0;width:1920px;height:1080px;overflow:hidden;color:var(--ink);
+ font-family:"Segoe UI","Microsoft JhengHei UI","Microsoft JhengHei","PingFang TC","Noto Sans TC","Noto Sans CJK TC","WenQuanYi Zen Hei",sans-serif}
+body{background:var(--bg0)}
+#bg{position:absolute;inset:0;background:
+ radial-gradient(900px 700px at 12% 18%,color-mix(in srgb,var(--glow1) 55%,transparent),transparent 60%),
+ radial-gradient(900px 800px at 88% 85%,color-mix(in srgb,var(--glow2) 35%,transparent),transparent 60%),
+ radial-gradient(700px 600px at 70% 10%,color-mix(in srgb,var(--glow3) 35%,transparent),transparent 60%),
+ linear-gradient(135deg,var(--bg0),var(--bg1))}
+/* 左邊是演出區，放大時超出的部分會被裁掉，所以永遠不會蓋到右邊的字幕 */
+#clip{position:absolute;left:0;top:0;width:1070px;height:1080px;overflow:hidden;
+ -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 50px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 50px),transparent)}
+#world{position:absolute;left:0;top:0;width:1070px;height:1080px;transform-origin:0 0;transition:transform .8s cubic-bezier(.65,0,.25,1)}
+.win{position:absolute;opacity:0;visibility:hidden;transform:translateY(40px) scale(.96);
+ transition:opacity .45s ease,transform .45s cubic-bezier(.2,.8,.2,1),visibility 0s .45s}
+.win.card{border-radius:18px;overflow:hidden;background:#fff;box-shadow:0 40px 100px #000a,0 0 0 1px #ffffff22}
+.win.on{opacity:1;visibility:visible;transform:none;transition:opacity .45s ease,transform .45s cubic-bezier(.2,.8,.2,1),visibility 0s}
+.win>*{border:0;display:block;transform-origin:0 0}
+.win img,.win video{width:100%;height:100%;object-fit:fill}
+#backdrop{left:85px;top:150px;width:900px;height:600px;background:#161b2e;border-radius:18px;overflow:hidden;box-shadow:0 40px 100px #000a,0 0 0 1px #ffffff18}
+#backdrop .bar{height:44px;background:#1f2540;display:flex;align-items:center;gap:9px;padding:0 18px}
+#backdrop .bar i{width:13px;height:13px;border-radius:50%;background:#3a4266}
+#backdrop .ln{height:14px;border-radius:7px;margin-top:20px;opacity:.75}
+#keys{position:absolute;left:0;top:800px;width:1070px;display:flex;justify-content:center;gap:18px;opacity:0;transform:translateY(20px);transition:opacity .25s,transform .25s;z-index:7}
+#keys.on{opacity:1;transform:none}
+#keys b{font-size:40px;font-weight:600;padding:18px 34px;border-radius:16px;background:#fff;color:#1c2340;box-shadow:0 8px 0 #aab3cc,0 20px 40px #0008}
+#cur{position:absolute;left:560px;top:1000px;width:34px;height:34px;z-index:9;opacity:0;filter:drop-shadow(0 3px 5px #0008);
+ transition:left .55s cubic-bezier(.5,0,.2,1),top .55s cubic-bezier(.5,0,.2,1),opacity .3s}
+#ripwrap{position:absolute;z-index:8;width:0;height:0}
+#rip{position:absolute;left:-22px;top:-22px;width:44px;height:44px;border-radius:50%;border:3px solid var(--accent);opacity:0}
+#rip.go{animation:rip .45s ease-out}
+@keyframes rip{from{transform:scale(.3);opacity:1}to{transform:scale(1.4);opacity:0}}
+#cap{position:absolute;left:1110px;top:0;width:750px;height:1080px;display:flex;flex-direction:column;justify-content:center;
+ transition:opacity .3s ease,transform .3s ease;opacity:0;transform:translateY(16px)}
+#cap.on{opacity:1;transform:none}
+#cap .n{font-size:26px;font-weight:600;letter-spacing:.2em;color:var(--accent);margin-bottom:20px}
+#cap h1{font-size:72px;line-height:1.22;margin:0 0 26px;font-weight:600;text-wrap:balance}
+#cap p{font-size:32px;line-height:1.55;margin:0;color:var(--ink2);opacity:.85}
+#title{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;
+ transition:opacity .5s ease,transform .5s ease;opacity:0;transform:scale(.97)}
+#title.on{opacity:1;transform:none}
+#title .chip{width:170px;height:170px;border-radius:38px;background:#fff;display:grid;place-items:center;box-shadow:0 30px 80px #0008;margin-bottom:34px}
+#title .chip[hidden]{display:none}
+#title .chip img{width:136px;height:136px;object-fit:contain}
+#title b{font-size:140px;font-weight:600;letter-spacing:-.02em;line-height:1.05;max-width:1700px}
+#title span{font-size:42px;color:var(--ink2);opacity:.85;margin-top:24px;letter-spacing:.1em}
+#cur,#ripwrap,#keys,#cap,#title,#backdrop{pointer-events:none}
+/* 寬版：畫面佔滿上方，字幕在下方一列。適合整個螢幕的錄影或很寬的頁面 */
+body.wide #clip,body.wide #world{width:1920px;height:900px}
+body.wide #clip{-webkit-mask-image:linear-gradient(180deg,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(180deg,#000 calc(100% - 40px),transparent)}
+body.wide #cap{left:60px;top:900px;width:1800px;height:180px;flex-direction:row;flex-wrap:wrap;align-items:baseline;align-content:center;justify-content:center;gap:10px 28px}
+body.wide #cap .n{margin:0}body.wide #cap h1{font-size:52px;margin:0}body.wide #cap p{font-size:30px}
+body.wide #keys{width:1920px;top:640px}body.wide #backdrop{left:510px;top:140px}
+</style></head><body>
+<div id="bg"></div>
+<div id="clip"><div id="world">
+ <div class="win" id="backdrop"><div class="bar"><i></i><i></i><i></i></div><div id="lines"></div></div>
+ <div id="keys"></div>
+ <svg id="cur" viewBox="0 0 24 24"><path d="M3 2l7.5 19 2.6-7.6L20.7 11z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></svg>
+ <div id="ripwrap"><div id="rip"></div></div>
+</div></div>
+<div id="cap"><div class="n"></div><h1></h1><p></p></div>
+<div id="title"><div class="chip" hidden><img alt=""></div><b></b><span></span></div>
+<script>
+(function(){
+const $=s=>document.querySelector(s),zz=ms=>new Promise(r=>setTimeout(r,ms));
+let CX=535,CY=540; // 演出區的中心（寬版時由 build 改掉）
+const colors=['#748ffc','#63e6be','#ffd43b','#ff8787','#5c6690'];
+$('#lines').innerHTML=[38,22,54,30,46,18,60,34,26,50,40,16,44,28].map((w,i)=>`<div class="ln" style="width:${w}%;background:${colors[i%5]};margin-left:${40+(i%4)*36}px"></div>`).join('');
+window.S={
+ // 建立所有畫面來源。一開始就全部載入，影片裡才不會出現載入中的空白。
+ build(spec){
+  if(spec.layout==='wide')document.body.classList.add('wide');
+  CX=spec.cx;CY=spec.cy;
+  for(const [k,v] of Object.entries(spec.theme||{})) document.documentElement.style.setProperty('--'+k,v);
+  if(spec.logo){$('#title .chip').hidden=false;$('#title img').src=spec.logo;}
+  for(const w of spec.windows){
+   const box=document.createElement('div');box.id='w-'+w.id;box.className='win'+(w.frameless?'':' card');
+   Object.assign(box.style,{left:w.left+'px',top:w.top+'px',width:w.w*w.k+'px',height:w.h*w.k+'px'});
+   let el;
+   if(w.kind==='page'){el=document.createElement('iframe');el.name='src-'+w.id;el.src=w.src;Object.assign(el.style,{width:w.w+'px',height:w.h+'px',transform:`scale(${w.k})`});}
+   else if(w.kind==='image'){el=document.createElement('img');el.src=w.src;}
+   else{el=document.createElement('video');el.src=w.src;el.muted=true;el.preload='auto';el.playsInline=true;}
+   box.appendChild(el);$('#world').insertBefore(box,$('#keys'));
+  }
+ },
+ async ready(){
+  await document.fonts.ready;
+  await Promise.all([...document.querySelectorAll('.win img')].map(i=>i.complete?0:new Promise(r=>{i.onload=i.onerror=r;})));
+  await Promise.all([...document.querySelectorAll('.win video')].map(v=>v.readyState>=2?0:new Promise(r=>{v.onloadeddata=v.onerror=r;})));
+  return true;
+ },
+ show(id,on){$('#'+(id==='backdrop'?id:'w-'+id)).classList.toggle('on',on);},
+ title(on,main,sub){if(main!=null)$('#title b').textContent=main;if(sub!=null)$('#title span').textContent=sub;$('#title').classList.toggle('on',on);},
+ async cap(n,h,p){const c=$('#cap');if(c.classList.contains('on')){c.classList.remove('on');await zz(300);}
+  if(!h)return;c.querySelector('.n').textContent=n||'';c.querySelector('h1').textContent=h;c.querySelector('p').textContent=p||'';c.classList.add('on');},
+ zoom(s,wx,wy){$('#world').style.transform=s===1?'none':`translate(${CX-wx*s}px,${CY-wy*s}px) scale(${s})`;},
+ cur(x,y,ms){const c=$('#cur');c.style.transitionDuration=`${ms}ms,${ms}ms,300ms`;c.style.opacity=1;c.style.left=x+'px';c.style.top=y+'px';},
+ curHide(){$('#cur').style.opacity=0;},
+ click(x,y){const p=$('#ripwrap');if(x!=null){p.style.left=x+'px';p.style.top=y+'px';}else{p.style.left=$('#cur').style.left;p.style.top=$('#cur').style.top;}
+  const r=$('#rip');r.classList.remove('go');void r.offsetWidth;r.classList.add('go');},
+ keys(list){const k=$('#keys');if(!list){k.classList.remove('on');return;}k.innerHTML=list.map(t=>`<b>${t.replace(/[<&]/g,'')}</b>`).join('');k.classList.add('on');},
+ // 影片來源：從 from 播到 to（秒），rate 是速度。播到就停下來並回傳。
+ async vplay(id,from,to,rate){const v=$('#w-'+id+' video');if(from!=null&&Math.abs(v.currentTime-from)>0.05){v.currentTime=from;await new Promise(r=>{v.onseeked=r;setTimeout(r,1500);});}
+  const end=to==null?v.duration:Math.min(to,v.duration);v.playbackRate=rate||1;await v.play();
+  await new Promise(r=>{const t=setInterval(()=>{if(v.currentTime>=end-0.02||v.ended){clearInterval(t);r();}},15);});v.pause();return v.currentTime;},
+ vinfo(id){const v=$('#w-'+id+' video');return {duration:v.duration,width:v.videoWidth,height:v.videoHeight,error:v.error?v.error.message||('code '+v.error.code):''};},
+ isize(id){const i=$('#w-'+id+' img');return {width:i.naturalWidth,height:i.naturalHeight};},
+};
+})();
+</script></body></html>

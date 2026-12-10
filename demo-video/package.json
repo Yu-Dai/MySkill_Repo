@@ -1,0 +1,8 @@
+{
+  "name": "demo-video",
+  "version": "0.1.0",
+  "private": true,
+  "description": "把分鏡表變成產品展示影片",
+  "scripts": { "example": "node scripts/demo.js render example/storyboard.json" },
+  "dependencies": { "playwright": "^1.48.0" }
+}

@@ -22,6 +22,10 @@
 .note th, .note td { border: 1px solid var(--line); padding: 5px 12px; text-align: left; vertical-align: top; min-width: 60px; }
 .note th { background: var(--sunken); font-weight: 600; }
 .note figure img { max-width: 100%; border: 1px solid var(--line); border-radius: 6px; display: block; }
+/* 圖片寬度是固定的幾種，沒有指定就是原本的寬度（不超過頁面） */
+.note figure.w-s img { width: 200px; }
+.note figure.w-m img { width: 360px; }
+.note figure.w-l img { width: 560px; }
 .note figcaption { color: var(--ink-3); font-size: 12.5px; margin-top: 5px; }
 .note aside.callout { border-radius: 8px; padding: 10px 14px; background: var(--blue-tint); border-left: 4px solid var(--blue); }
 .note aside.callout::before { content: "提示"; display: block; font-size: 12px; font-weight: 600; color: var(--blue-strong); }

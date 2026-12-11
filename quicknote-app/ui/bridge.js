@@ -65,8 +65,6 @@
     listPages: method('list_pages'),
     addPage: method('add_page'),
     updatePage: method('update_page'),
-    addImages: method('add_images'),
-    removeImage: method('remove_image'),
     deletePage: method('delete_page'),
     rememberPage: method('remember_page'),
 
@@ -89,6 +87,14 @@
     purgeTrash: method('purge_trash'),
     addAsset: method('add_asset'),
     readClipboard: method('read_clipboard'),
+
+    listAlerts: method('list_alerts'),
+    addReminder: method('add_reminder'),
+    updateReminder: method('update_reminder'),
+    snoozeReminder: method('snooze_reminder'),
+    deleteReminder: method('delete_reminder'),
+    openReminder: method('open_reminder'),
+    closeAlert: method('close_alert'),
 
     getConfig: method('get_config'),
     setConfig: method('set_config'),

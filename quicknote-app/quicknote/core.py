@@ -6,26 +6,30 @@ from __future__ import annotations
 
 import logging
 import threading
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
 from . import modelclient, osutil, paths, settings as settings_module
 from .organizer import Organizer
 from .settings import LEVEL_DEFAULT, Settings
-from .store import Store
+from .store import DUE_FORMAT, Store
 
 log = logging.getLogger("quicknote")
 
 WINDOW_STICKY = "sticky"
 WINDOW_NOTEBOOK = "notebook"
 WINDOW_SETTINGS = "settings"
-WINDOWS = (WINDOW_STICKY, WINDOW_NOTEBOOK, WINDOW_SETTINGS)
+WINDOW_ALERT = "alert"  # 提醒時間到了跳出來的小視窗
+WINDOWS = (WINDOW_STICKY, WINDOW_NOTEBOOK, WINDOW_SETTINGS, WINDOW_ALERT)
 
 EVENT_PROGRESS = "organize:progress"
 EVENT_DATA_CHANGED = "data:changed"
 EVENT_STICKY_SHOWN = "sticky:shown"
 EVENT_COMMAND = "notebook:command"
 LOG_ROWS_FOR_UI = 60
+REMINDER_CHECK_SECONDS = 20
+SNOOZE_MAX_MINUTES = 7 * 24 * 60
 
 
 class Ui(Protocol):
@@ -47,6 +51,7 @@ class AppCore:
         self.hotkey_error: str | None = None
         self._organizing = False
         self._sticky_focused = False
+        self._stop = threading.Event()
 
     @staticmethod
     def _make_store(settings: Settings) -> Store:
@@ -60,6 +65,27 @@ class AppCore:
         self.show_sticky()
         if not self.settings.is_configured:
             self.open_settings()
+        threading.Thread(target=self._background, name="quicknote-reminders", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _background(self) -> None:
+        """常駐的背景工作：啟動時清一次沒用到的圖片，之後定時看有沒有提醒到期。"""
+        try:
+            with self.lock:
+                removed = self.store.sweep_assets()
+            if removed:
+                log.info("清掉 %d 個沒有用到的圖片", removed)
+        except Exception:  # noqa: BLE001 - 清不掉只是多佔一點空間
+            log.warning("清理圖片時出錯", exc_info=True)
+        while True:
+            try:
+                self.check_reminders()
+            except Exception:  # noqa: BLE001 - 這一輪失敗，下一輪再試
+                log.warning("檢查提醒時出錯", exc_info=True)
+            if self._stop.wait(REMINDER_CHECK_SECONDS):
+                return
 
     def save_settings(self) -> None:
         settings_module.save(paths.settings_file(), self.settings)
@@ -109,6 +135,41 @@ class AppCore:
 
     def open_notes_folder(self) -> None:
         osutil.open_folder(self.store.root)
+
+    # ---------- 提醒 ----------
+
+    def check_reminders(self, now: datetime | None = None) -> None:
+        """有新到期的提醒就跳出提醒視窗；都處理完了就把視窗收起來。
+        使用者關掉視窗而沒有處理的提醒不會再跳，但會留在提醒清單裡（顯示為過期）。"""
+        with self.lock:
+            due = self.store.alerts(now)
+            fresh = [item["id"] for item in due if not item.get("shown")]
+            if fresh:
+                self.store.mark_alerts_shown(fresh)
+        if fresh:
+            self.ui.show(WINDOW_ALERT)
+            self.broadcast(EVENT_DATA_CHANGED)
+        elif not due and self.ui.is_visible(WINDOW_ALERT):
+            self.ui.hide(WINDOW_ALERT)
+
+    def reminders_changed(self) -> None:
+        self.changed()
+        self.check_reminders()
+
+    def snooze_reminder(self, reminder_id: str, minutes: int) -> None:
+        minutes = min(max(int(minutes), 1), SNOOZE_MAX_MINUTES)
+        self.store.snooze_reminder(reminder_id, datetime.now() + timedelta(minutes=minutes))
+        self.reminders_changed()
+
+    def open_reminder(self, reminder_id: str) -> None:
+        """打開提醒對應的筆記；筆記已經不在了就打開提醒清單。"""
+        item = next((entry for entry in self.store.list_reminders() if entry["id"] == reminder_id), None)
+        rel = item.get("rel") if item else ""
+        try:
+            exists = bool(rel) and self.store.resolve_note(rel).exists()
+        except ValueError:
+            exists = False
+        self.open_notebook({"type": "open", "rel": rel} if exists else {"type": "reminders"})
 
     # ---------- 整理 ----------
 
@@ -182,6 +243,7 @@ class AppCore:
         return {
             "notes": self.store.list_notes(), "pages": self.store.list_pages(), "log": self.store.list_log()[:LOG_ROWS_FOR_UI],
             "trash": self.store.list_trash(), "canUndo": self.store.can_undo(), "dataDir": str(self.store.root),
+            "reminders": self.store.list_reminders(), "now": datetime.now().strftime(DUE_FORMAT),
         }
 
     def category_folder(self, name: str) -> Path:

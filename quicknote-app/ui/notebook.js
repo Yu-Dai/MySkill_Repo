@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const main = $('main');
 
-let lib = { notes: [], pages: [], log: [], trash: [], canUndo: false, dataDir: '' };
+let lib = { notes: [], pages: [], log: [], trash: [], reminders: [], now: '', canUndo: false, dataDir: '' };
 let cfg = {};
 let view = { type: 'pending' };
 let open = null; // 目前開著的筆記：{ rel, meta, ed, dirty, timer }
@@ -10,7 +10,6 @@ let pv = null; // 預覽畫面的編輯器
 let busy = false;
 let searchResults = null;
 
-const IMG = '../../assets/';
 const hasContent = (p) => p.text.trim() || p.images.length;
 const pending = () => lib.pages.filter(hasContent);
 const sameTitle = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -22,148 +21,8 @@ async function reload() {
   renderNav();
 }
 
-// ---------- 編輯器 ----------
-const COLORS = [['red', '紅色'], ['blue', '藍色'], ['green', '綠色'], ['orange', '橘色'], ['gray', '灰色']];
-const HIGHLIGHTS = [['yellow', '黃色'], ['green', '綠色'], ['blue', '藍色']];
-const SIZES = [['large', '大'], [null, '一般'], ['small', '小']];
-const bubble = el('div', { class: 'bubble', role: 'toolbar', 'aria-label': '文字格式', hidden: true });
-document.body.append(bubble);
-let bubbleFor = null;
-
-function hideBubble() {
-  bubble.hidden = true;
-  bubbleFor = null;
-}
-
-// 選取文字時浮出的小工具列
-function showBubble(ed) {
-  const ctx = ed.context();
-  if (!ctx.hasSelection || openMenu) return openMenu ? null : hideBubble();
-  bubbleFor = ed;
-  bubble.textContent = '';
-  const btn = (label, onClick, active) => {
-    const b = el('button', { type: 'button', class: 'bubble-btn' + (active ? ' is-on' : ''), textContent: label, 'aria-pressed': String(!!active) });
-    b.addEventListener('mousedown', (e) => e.preventDefault());
-    b.addEventListener('click', () => onClick(b));
-    return b;
-  };
-  const pick = (title, list, cmd, clearLabel) => (b) =>
-    showMenu(b, [...list.map(([v, label]) => ({ label, onPick: () => ed.run(cmd, v) })), ...(clearLabel ? [{ separator: true }, { label: clearLabel, onPick: () => ed.run(cmd, null) }] : [])], { focusBack: () => ed.focus() });
-  bubble.append(
-    btn('粗體', () => ed.run('bold'), ctx.active('bold')),
-    btn('斜體', () => ed.run('italic'), ctx.active('italic')),
-    btn('行內碼', () => ed.run('inlineCode'), ctx.active('code')),
-    btn('螢光', pick('螢光', HIGHLIGHTS, 'highlight', '取消螢光'), ctx.active('highlight')),
-    btn('顏色', pick('顏色', COLORS, 'color', '恢復預設顏色'), ctx.active('textColor')),
-    btn('大小', pick('大小', SIZES, 'size'), ctx.active('textSize')),
-    btn('連結', () => editLink(ed), !!ctx.link)
-  );
-  bubble.hidden = false;
-  const r = ed.selectionRect();
-  const w = bubble.offsetWidth;
-  const top = r.top - bubble.offsetHeight - 8;
-  bubble.style.left = Math.max(8, Math.min((r.left + r.right) / 2 - w / 2, innerWidth - w - 8)) + 'px';
-  bubble.style.top = (top < 8 ? r.bottom + 8 : top) + 'px';
-}
-
-async function editLink(ed) {
-  const ctx = ed.context();
-  const v = await showDialog({ title: ctx.link ? '修改連結' : '加上連結', fields: [{ name: 'href', label: '網址', value: ctx.link, placeholder: 'https://', hint: '留空並確認可以移除連結。按住 Ctrl 點連結可以開啟。' }], confirmText: '套用' });
-  if (!v) return;
-  if (v.href && !/^https?:\/\//i.test(v.href)) return toast('連結要以 http:// 或 https:// 開頭。', { kind: 'error' });
-  ed.run('link', v.href || null);
-}
-
-// 右鍵選單的貼上：瀏覽器不讓頁面自己觸發貼上，所以請殼層讀剪貼簿。圖片請用 Ctrl+V。
-async function pasteInto(ed, plain) {
-  let clip = null;
-  try {
-    clip = await api.readClipboard();
-    if (!clip) clip = { text: await navigator.clipboard.readText(), html: '' };
-  } catch {
-    clip = null;
-  }
-  if (!clip || (!clip.text && !clip.html)) return toast('剪貼簿裡沒有文字。要貼圖片請按 Ctrl+V。');
-  if (!plain && clip.html) ed.run('insertHtml', sanitize(clip.html));
-  else ed.run('insertHtml', clip.text.split(/\r?\n/).map((line) => `<p>${escapeHtml(line)}</p>`).join(''));
-}
-
-function contextItems(ed) {
-  const ctx = ed.context();
-  const items = [];
-  const clip = (cmd) => () => {
-    ed.focus();
-    document.execCommand(cmd);
-  };
-  if (ctx.hasSelection) items.push({ label: '剪下', hint: 'Ctrl+X', onPick: clip('cut') }, { label: '複製', hint: 'Ctrl+C', onPick: clip('copy') });
-  items.push(
-    { label: '貼上', hint: 'Ctrl+V', onPick: () => pasteInto(ed, false) },
-    { label: '貼成純文字', hint: 'Ctrl+Shift+V', onPick: () => pasteInto(ed, true) },
-    { separator: true },
-    { label: '把這一段轉成', hint: '小節、清單、待辦、程式碼、重點框', children: [
-      { label: '內文', onPick: () => ed.run('paragraph') },
-      { label: '小節標題', hint: '也可以在行首打 ## 加空白', onPick: () => ed.run('h2') },
-      { label: '子小節標題', hint: '行首打 ### 加空白', onPick: () => ed.run('h3') },
-      { separator: true },
-      { label: '項目清單', hint: '行首打 - 加空白', onPick: () => ed.run('bullet') },
-      { label: '編號清單', hint: '行首打 1. 加空白', onPick: () => ed.run('ordered') },
-      { label: '待辦清單', hint: '行首打 [ ] 加空白', onPick: () => ed.run('todo') },
-      { label: '程式碼區塊', hint: '行首打 ``` 加空白', onPick: () => ed.run('code') },
-      { separator: true },
-      { label: '提示框', onPick: () => ed.run('callout', 'tip') },
-      { label: '注意框', onPick: () => ed.run('callout', 'warn') },
-      { label: '結論框', onPick: () => ed.run('callout', 'key') },
-    ] },
-    { label: '插入表格', onPick: () => ed.run('table') }
-  );
-  if (ctx.inCallout) items.push({ label: '拆掉重點框', onPick: () => ed.run('unwrapCallout') });
-  if (ctx.inTable) {
-    items.push({ separator: true }, { label: '在下面加一列', onPick: () => ed.run('rowAfter') }, { label: '在右邊加一欄', onPick: () => ed.run('colAfter') }, { label: '刪除這一列', onPick: () => ed.run('deleteRow') }, { label: '刪除這一欄', onPick: () => ed.run('deleteCol') }, { label: '刪除整個表格', danger: true, onPick: () => ed.run('deleteTable') });
-  }
-  if (ctx.onFigure) {
-    items.push({ separator: true }, { label: '修改圖片說明', onPick: async () => {
-      const v = await showDialog({ title: '圖片說明', fields: [{ name: 'caption', label: '顯示在圖片下方的說明', value: ctx.onFigure.caption }, { name: 'alt', label: '圖片內容描述', value: ctx.onFigure.alt, hint: '搜尋與知識庫會用到這段文字。' }], confirmText: '套用' });
-      if (v) ed.run('figureAttrs', v);
-    } }, { label: '刪除這張圖片', danger: true, onPick: () => ed.run('deleteSelection') });
-  }
-  items.push({ separator: true }, { label: '復原', hint: 'Ctrl+Z', disabled: !ed.can('undo'), onPick: () => ed.run('undo') }, { label: '重做', hint: 'Ctrl+Y', disabled: !ed.can('redo'), onPick: () => ed.run('redo') });
-  if (ctx.hasSelection) items.push({ label: '清除文字格式', onPick: () => ed.run('clearFormat') });
-  return items;
-}
-
-function mountEditor(host, { html, oldHtml, placeholder, onUpdate }) {
-  const ed = QNEditor.create({
-    element: host,
-    html: sanitize(html),
-    oldHtml,
-    placeholder,
-    resolveImage: (src) => (src.startsWith(IMG) ? api.assetUrl(lib.dataDir, src) : src),
-    onUpdate,
-    onSelection: () => setTimeout(() => showBubble(ed), 0),
-    onLink: (href) => api.openExternal(href),
-    onImages: async (files) => {
-      for (const f of files) {
-        const url = await new Promise((res) => {
-          const r = new FileReader();
-          r.onload = () => res(r.result);
-          r.onerror = () => res(null);
-          r.readAsDataURL(f);
-        });
-        const name = url && (await api.addAsset(url).catch(() => null));
-        if (name) ed.run('figure', { src: IMG + name, alt: '', caption: '' });
-        else toast('這張圖片沒辦法加入。支援 PNG、JPG、GIF、WebP。', { kind: 'error' });
-      }
-    },
-  });
-  host.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-    ed.selectAt(e.clientX, e.clientY);
-    hideBubble();
-    showMenu({ x: e.clientX, y: e.clientY }, contextItems(ed), { focusBack: () => ed.focus() });
-  });
-  return ed;
-}
-const htmlOf = (ed) => sanitize(ed.getHTML());
+// ---------- 編輯器（工具列與右鍵選單在 editing.js） ----------
+const mountEditor = (host, options) => mountNoteEditor(host, { ...options, dataDir: () => lib.dataDir });
 
 // ---------- 自動儲存 ----------
 function setSaved(text) {
@@ -299,6 +158,9 @@ function renderNav() {
   const n = pending().length;
   nav.append(navItem(view.type === 'pending' || view.type === 'preview', 'inbox', '待整理的隨手記', n ? el('span', { class: 'count', textContent: n, 'aria-label': `${n} 頁待整理` }) : null, () => go({ type: 'pending' })));
   nav.append(navItem(view.type === 'log', 'clock', '整理紀錄', null, () => go({ type: 'log' })));
+  const todo = lib.reminders.filter((r) => !r.done);
+  const late = todo.filter((r) => r.due <= lib.now).length;
+  nav.append(navItem(view.type === 'reminders', 'bell', '提醒', late ? el('span', { class: 'count', textContent: late, 'aria-label': `${late} 筆過期` }) : todo.length ? el('small', { textContent: todo.length }) : null, () => go({ type: 'reminders' })));
   if (lib.trash.length) nav.append(navItem(view.type === 'trash', 'trash', '最近刪除', el('small', { textContent: lib.trash.length }), () => go({ type: 'trash' })));
   let cat = null;
   for (const note of lib.notes) {
@@ -355,6 +217,7 @@ function render() {
   if (view.type === 'preview' && P) return renderPreview();
   if (view.type === 'log') return renderLog();
   if (view.type === 'trash') return renderTrash();
+  if (view.type === 'reminders') return renderReminders();
   if (view.type === 'note' && view.rel) return renderNoteView(view.rel);
   renderPending();
 }
@@ -372,9 +235,8 @@ function renderPending() {
   list.forEach((p) => {
     const card = el('div', { class: 'card' },
       el('div', { class: 'card-head' }, el('span', { class: 'grow', textContent: `第 ${lib.pages.indexOf(p) + 1} 頁` }), el('button', { class: 'btn btn-sm', textContent: '只整理這一頁', onclick: () => startOrganize({ scope: 'page', pageId: p.id }) })),
-      el('p', { class: 'raw', textContent: p.text.trim() })
+      renderNoteHtml(p.html, lib.dataDir)
     );
-    for (const f of p.images) card.append(el('img', { src: api.assetUrl(lib.dataDir, f), alt: '貼上的圖片' }));
     box.append(card);
   });
   frame({
@@ -449,12 +311,13 @@ async function retarget(title, category) {
   if (other >= 0) {
     // 這次整理裡已經有同一個主題：兩份合成一份
     const o = P.results[other];
-    const group = { ...o.group, items: [...o.group.items, ...r.group.items], images: [...o.group.images, ...r.group.images] };
+    const group = { ...o.group, items: [...o.group.items, ...r.group.items], images: [...o.group.images, ...r.group.images],
+      reminders: [...(o.reminders || []), ...(r.reminders || [])], sizes: { ...o.group.sizes, ...r.group.sizes } };
     P.results.splice(P.cur, 1);
     P.cur = other > P.cur ? other - 1 : other;
     return redo(P.cur, group);
   }
-  redo(P.cur, { ...r.group, title, category: category || r.group.category });
+  redo(P.cur, { ...r.group, title, category: category || r.group.category, reminders: r.reminders || [] });
 }
 
 async function changeLevel(level) {
@@ -469,7 +332,8 @@ async function changeLevel(level) {
   const keep = P;
   try {
     await work('正在用新的方式重新整理', async () => {
-      for (let i = 0; i < keep.results.length; i++) keep.results[i] = await api.remerge(keep.results[i].group, { level: keep.level, custom: keep.custom });
+      // 提醒帶著走：使用者在預覽裡改過的時間與勾選不能因為重新整理而不見
+      for (let i = 0; i < keep.results.length; i++) keep.results[i] = await api.remerge({ ...keep.results[i].group, reminders: keep.results[i].reminders || [] }, { level: keep.level, custom: keep.custom });
     });
   } catch (e) {
     fail(e);
@@ -534,7 +398,10 @@ function renderPreview() {
     } })));
     band.append(tabs);
   }
-  band.append(el('span', { class: 'lbl', textContent: '歸到' }), topic.el, el('span', { class: 'badge' + (r.isNew ? ' is-new' : ''), textContent: r.saveAs ? '另存成新筆記' : r.isNew ? '新主題' : '併入現有筆記' }), el('span', { class: 'lbl', textContent: r.category }), el('span', { class: 'grow' }), el('span', { class: 'lbl', textContent: '整理方式' }), level.el);
+  band.append(el('span', { class: 'lbl', textContent: '歸到' }), topic.el, el('span', { class: 'badge' + (r.isNew ? ' is-new' : ''), textContent: r.saveAs ? '另存成新筆記' : r.isNew ? '新主題' : '併入現有筆記' }), el('span', { class: 'lbl', textContent: r.category }),
+    // 提醒區塊在筆記下方，這裡放一個捷徑，免得沒看到
+    r.reminders?.length ? el('button', { class: 'btn btn-sm', html: icon('bell'), onclick: () => document.querySelector('.rem-box')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, `找到 ${r.reminders.length} 筆提醒，存檔前請確認`) : null,
+    el('span', { class: 'grow' }), el('span', { class: 'lbl', textContent: '整理方式' }), level.el);
 
   const host = el('div');
   const msg = r.saveAs ? '會存成獨立的新筆記，原本的筆記不動。可以直接點進去修改。' : r.isNew ? '這是新主題，內容全部是這次整理出來的。可以直接點進去修改。' : '綠色是這次新增的內容。可以直接點進去修改，按右鍵有更多功能。';
@@ -543,7 +410,7 @@ function renderPreview() {
     meta: many ? `${P.results.length} 份筆記` : '',
     band,
     notice: r.fallback ? 'AI 合併時漏了原本筆記的內容，所以沒有採用它的版本。原本的筆記保持不變，新內容以原文附在最後，你可以自己調整位置。' : '',
-    body: el('div', { class: 'sheet' }, el('div', { class: 'note' }, el('h1', { textContent: r.title })), host),
+    body: el('div', {}, el('div', { class: 'sheet' }, el('div', { class: 'note' }, el('h1', { textContent: r.title })), host), reminderBox(r)),
     foot: el('div', { class: 'footbar' }, el('span', { class: 'msg', textContent: msg }),
       el('button', { class: 'btn', textContent: '取消，先不整理', onclick: () => {
         P = null;
@@ -556,22 +423,62 @@ function renderPreview() {
   pv = mountEditor(host, { html: r.edited ?? r.html, oldHtml: r.oldHtml, onUpdate: () => (r.dirty = true) });
 }
 
+// AI 從隨手記裡找到的日程與待辦。勾選的才會在存檔時加入提醒，時間與內容可以先改。
+const reminderOn = (m) => m.on ?? !m.past;
+function reminderBox(r) {
+  const list = r.reminders || [];
+  if (!list.length) return null;
+  const box = el('section', { class: 'card rem-box', 'aria-label': '要加入的提醒' },
+    el('h2', { textContent: `要加入的提醒（${list.length}）` }),
+    el('p', { textContent: '這些是 AI 從隨手記裡找到的日程與待辦。開著的會在存檔時加入提醒，時間到會跳通知。內容與時間可以先改。' }));
+  list.forEach((m, i) => {
+    const toggle = el('input', { type: 'checkbox', class: 'switch-input', checked: reminderOn(m), 'aria-label': `加入提醒：${m.title}` });
+    const title = el('input', { class: 'input', value: m.title, spellcheck: false, 'aria-label': '提醒內容' });
+    const when = el('input', { class: 'input', value: m.dueText ?? dueInput(m.due), spellcheck: false, placeholder: '2026-01-31 14:30', 'aria-label': '提醒時間' });
+    const note = m.past ? '這個時間已經過了，所以先關著。' : m.timeGuessed ? '原文沒有寫幾點，先設成早上 9 點。' : '';
+    const rowEl = el('div', { class: 'rem-edit' + (reminderOn(m) ? '' : ' is-off') },
+      el('label', { class: 'switch' }, toggle, el('span', { class: 'track' })), title, when,
+      el('span', { class: 'hint' + (note ? ' is-warn' : ''), textContent: [note, m.source ? `原文：${m.source}` : ''].filter(Boolean).join('　') }));
+    toggle.addEventListener('change', () => {
+      list[i].on = toggle.checked;
+      rowEl.classList.toggle('is-off', !toggle.checked);
+    });
+    title.addEventListener('input', () => (list[i].title = title.value));
+    when.addEventListener('input', () => (list[i].dueText = when.value));
+    box.append(rowEl);
+  });
+  return box;
+}
+
 async function commit() {
   stash();
-  const items = P.results.map((r) => {
+  const items = [];
+  for (const r of P.results) {
     const html = r.edited ?? sanitize(r.html);
-    return { rel: r.rel, title: r.title, category: r.category, tags: r.tags, summary: r.summary, digest: r.digest, html, md: htmlToMarkdown(html) };
-  });
+    const reminders = [];
+    for (const m of (r.reminders || []).filter(reminderOn)) {
+      const due = parseDueInput(m.dueText ?? dueInput(m.due));
+      if (!m.title.trim() || !due) {
+        P.cur = P.results.indexOf(r);
+        render();
+        throw new Error(!due ? `提醒「${m.title}」的時間看不懂。請寫成 2026-01-31 14:30 這樣，或把這筆提醒關掉。` : '有一筆提醒沒有內容。請補上，或把它關掉。');
+      }
+      reminders.push({ title: m.title.trim(), due, source: m.source || '' });
+    }
+    items.push({ rel: r.rel, title: r.title, category: r.category, tags: r.tags, summary: r.summary, digest: r.digest, html, md: htmlToMarkdown(html), reminders });
+  }
+  const count = items.reduce((n, item) => n + item.reminders.length, 0);
   const saved = await api.commit(items, P.pageIds);
   P = null;
   await reload();
   view = { type: 'note', rel: saved[0].rel };
   render();
-  toast(saved.length > 1 ? `已存檔 ${saved.length} 份筆記` : `已存檔：${saved[0].title}`, { action: { label: '復原', run: undo }, duration: 9000 });
+  const what = saved.length > 1 ? `已存檔 ${saved.length} 份筆記` : `已存檔：${saved[0].title}`;
+  toast(count ? `${what}，加入 ${count} 筆提醒` : what, { action: { label: '復原', run: undo }, duration: 9000 });
 }
 
 async function undo() {
-  if (!(await showDialog({ title: '復原最近一次整理？', message: '那次整理寫入的筆記會回到整理前的樣子，隨手記的頁面會放回去。', confirmText: '復原' }))) return;
+  if (!(await showDialog({ title: '復原最近一次整理？', message: '那次整理寫入的筆記會回到整理前的樣子，隨手記的頁面會放回去，那次加入的提醒也會拿掉。', confirmText: '復原' }))) return;
   try {
     await closeOpen();
     await api.undo();
@@ -627,6 +534,70 @@ function renderTrash() {
       } }))));
   }
   frame({ title: '最近刪除', meta: `${lib.trash.length} 份`, body: box });
+}
+
+// ---------- 提醒 ----------
+async function editReminder(item) {
+  const v = await showDialog({
+    title: item ? '修改提醒' : '新增提醒',
+    fields: [
+      { name: 'title', label: '要提醒的事', value: item?.title || '' },
+      { name: 'due', label: '時間', value: item ? dueInput(item.due) : `${dayKey(new Date())} ${DEFAULT_REMINDER_TIME}`, placeholder: '2026-01-31 14:30', hint: '寫成 2026-01-31 14:30。只寫日期的話，會在當天早上 9 點提醒。' },
+    ],
+    confirmText: item ? '儲存' : '新增',
+  });
+  if (!v) return;
+  const due = parseDueInput(v.due);
+  if (!v.title) return toast('提醒要有內容。', { kind: 'error' });
+  if (!due) return toast('時間看不懂。請寫成 2026-01-31 14:30 這樣。', { kind: 'error' });
+  try {
+    if (item) await api.updateReminder(item.id, { title: v.title, due });
+    else await api.addReminder({ title: v.title, due });
+    await reload();
+    render();
+  } catch (e) {
+    fail(e);
+  }
+}
+
+function renderReminders() {
+  const act = (fn) => async () => {
+    try {
+      await fn();
+      await reload();
+      render();
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const row = (r, kind) => {
+    const note = r.rel && lib.notes.find((n) => n.rel === r.rel);
+    return el('div', { class: `card rem-row is-${kind}` },
+      el('div', { class: 'rem-main' }, el('div', { class: 'rem-title', textContent: r.title }),
+        el('div', { class: 'rem-when', textContent: (kind === 'late' ? '已過期　' : '') + formatDue(r.due) + (note ? `　${note.title}` : '') })),
+      note ? el('button', { class: 'btn btn-sm', textContent: '開啟筆記', onclick: () => go({ type: 'note', rel: r.rel }) }) : null,
+      kind === 'done' ? el('button', { class: 'btn btn-sm', textContent: '改回未完成', onclick: act(() => api.updateReminder(r.id, { done: false })) })
+        : el('button', { class: 'btn btn-sm', textContent: '完成', onclick: act(() => api.updateReminder(r.id, { done: true })) }),
+      kind === 'done' ? null : el('button', { class: 'btn btn-sm', textContent: '修改', onclick: () => editReminder(r) }),
+      el('button', { class: 'btn btn-sm', textContent: '刪除', onclick: act(() => api.deleteReminder(r.id)) }));
+  };
+  const todo = lib.reminders.filter((r) => !r.done);
+  const late = todo.filter((r) => r.due <= lib.now);
+  const coming = todo.filter((r) => r.due > lib.now);
+  const done = lib.reminders.filter((r) => r.done).reverse().slice(0, 30);
+  const box = el('div', { class: 'listing' });
+  const section = (title, list, kind) => {
+    if (list.length) box.append(el('div', { class: 'logday', textContent: title }), ...list.map((r) => row(r, kind)));
+  };
+  section('過期還沒完成', late, 'late');
+  section('接下來', coming, 'coming');
+  section('已完成', done, 'done');
+  frame({
+    title: '提醒',
+    meta: todo.length ? `${todo.length} 筆未完成` : '',
+    actions: [el('button', { class: 'btn btn-primary', textContent: '新增提醒', onclick: () => editReminder(null) })],
+    body: lib.reminders.length ? box : center(el('h2', { textContent: '還沒有提醒' }), el('p', { textContent: '隨手記裡寫到有日期的日程或待辦，AI 整理時會列出來讓你確認要不要加入。也可以按「新增提醒」自己加。時間到會跳出通知，QuickNote 要開著才會提醒。' })),
+  });
 }
 
 // ---------- 筆記 ----------
@@ -753,7 +724,6 @@ document.addEventListener('keydown', (e) => {
     setCollapsed(!collapsed());
   }
 });
-document.addEventListener('scroll', () => bubbleFor && showBubble(bubbleFor), true); // 捲動時工具列跟著選取的文字走
 addEventListener('blur', flush);
 addEventListener('beforeunload', () => {
   flush();
@@ -772,6 +742,7 @@ api.onDataChanged(async () => {
 api.onCommand((cmd) => {
   if (cmd.type === 'organize') startOrganize(cmd);
   else if (cmd.type === 'open') go({ type: 'note', rel: cmd.rel });
+  else if (cmd.type === 'reminders') go({ type: 'reminders' });
 });
 
 try {

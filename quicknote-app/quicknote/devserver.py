@@ -153,7 +153,7 @@ def main() -> int:
     server, core, _ = make_server(args.port)
     core.start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
-    print(f"QuickNote 開發伺服器已啟動\n  隨手記：{base}/sticky.html\n  筆記本：{base}/notebook.html\n  設定：{base}/settings.html\n按 Ctrl+C 結束", flush=True)
+    print(f"QuickNote 開發伺服器已啟動\n  隨手記：{base}/sticky.html\n  筆記本：{base}/notebook.html\n  設定：{base}/settings.html\n  提醒視窗：{base}/alert.html\n按 Ctrl+C 結束", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

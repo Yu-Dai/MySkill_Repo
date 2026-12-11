@@ -2,6 +2,7 @@
 
 <筆記資料夾>/
   pages.json                 隨手記的頁面（還沒整理的）
+  reminders.json             提醒
   assets/                    貼上的圖片
   notes/<分類>/<主題>.html    整理後的筆記（可直接用瀏覽器開）
   kb/<分類>/<主題>.md         給知識庫用的 Markdown，每次存檔自動同步
@@ -20,7 +21,7 @@ import random
 import re
 import shutil
 import string
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,11 @@ _IMAGE_DATA_URL = re.compile(r"^data:image/(png|jpeg|gif|webp|bmp);base64,(.+)$"
 _META = re.compile(r'<meta name="qn:(\w+)" content="([^"]*)">', re.ASCII)
 _NUMBERED_SUFFIX = re.compile(r"( \(\d+\))?\.html$")
 _TRASH_ID = re.compile(r"^[\w-]+$", re.ASCII)
+_ASSET_IN_HTML = re.compile(r'assets/([\w.-]+)"', re.ASCII)
+DUE_FORMAT = "%Y-%m-%dT%H:%M"  # 提醒時間：使用者電腦的當地時間，到分鐘
+REMINDER_TITLE_MAX_CHARS = 200
+ASSET_SWEEP_MIN_AGE = timedelta(days=1)
+IMAGE_MARK = "[圖片: {}]"  # 隨手記送給 AI 的文字裡，圖片所在位置的記號（ui/common.js 的 imageMarker 是同一個寫法）
 
 
 def date_str(when: datetime | None = None) -> str:
@@ -121,6 +127,36 @@ def _has_content(page: dict[str, Any]) -> bool:
     return bool(page["text"].strip() or page["images"])
 
 
+def _new_page() -> dict[str, Any]:
+    return {"id": _uid(), "html": "", "text": "", "images": [], "updated": _now_iso()}
+
+
+def _upgrade_page(page: dict[str, Any]) -> bool:
+    """舊版的頁面只有純文字與圖片清單（圖片排在最下面）：轉成新版的 HTML，圖片接在文字後面。有改動時回傳 True。"""
+    if isinstance(page.get("html"), str):
+        return False
+    text = str(page.get("text") or "")
+    images = [str(name) for name in page.get("images") or []]
+    paragraphs = [part.strip() for part in re.split(r"\n{2,}", text) if part.strip()]
+    html = [f"<p>{_esc_text(part).replace(chr(10), '<br>')}</p>" for part in paragraphs]
+    html += [f'<figure><img src="../../assets/{esc_attr(name)}" alt=""></figure>' for name in images]
+    page["html"] = "\n".join(html)
+    page["text"] = "\n\n".join([text.strip(), *(IMAGE_MARK.format(name) for name in images)]).strip()
+    page["images"] = images
+    return True
+
+
+def _esc_text(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def parse_due(value: Any) -> datetime | None:
+    try:
+        return datetime.strptime(str(value), DUE_FORMAT)
+    except ValueError:
+        return None
+
+
 class Store:
     def __init__(self, root: Path, style_from: Path | None = None) -> None:
         """style_from 是介面資料夾（ui/）；有給就把樣式複製一份到筆記資料夾。"""
@@ -179,9 +215,13 @@ class Store:
     # ---------- 隨手記頁面 ----------
 
     def list_pages(self) -> list[dict[str, Any]]:
+        """每一頁：html 是使用者寫的內容；text 是同一份內容的文字版（整理時送給 AI，圖片的位置寫成記號）；
+        images 是內容裡用到的圖片檔名。"""
         pages = self._read_json(self.path("pages.json"), [])
         if not isinstance(pages, list) or not pages:
-            pages = [{"id": _uid(), "text": "", "images": [], "updated": _now_iso()}]
+            pages = [_new_page()]
+            self._save_pages(pages)
+        elif any([_upgrade_page(page) for page in pages]):
             self._save_pages(pages)
         return pages
 
@@ -194,17 +234,19 @@ class Store:
         for page in pages:
             if not _has_content(page):
                 return page
-        page = {"id": _uid(), "text": "", "images": [], "updated": _now_iso()}
+        page = _new_page()
         pages.append(page)
         self._save_pages(pages)
         return page
 
-    def update_page(self, page_id: str, text: Any) -> dict[str, Any] | None:
+    def update_page(self, page_id: str, html: Any, text: Any) -> dict[str, Any] | None:
         pages = self.list_pages()
         page = next((item for item in pages if item["id"] == page_id), None)
         if page is None:
             return None
+        page["html"] = str(html if html is not None else "")
         page["text"] = str(text if text is not None else "")
+        page["images"] = list(dict.fromkeys(_ASSET_IN_HTML.findall(page["html"])))
         page["updated"] = _now_iso()
         self._save_pages(pages)
         return page
@@ -222,28 +264,32 @@ class Store:
         self.path("assets", name).write_bytes(data)
         return name
 
-    def add_images(self, page_id: str, data_urls: list[str] | None) -> dict[str, Any] | None:
-        pages = self.list_pages()
-        page = next((item for item in pages if item["id"] == page_id), None)
-        if page is None:
-            return None
-        for data_url in data_urls or []:
-            name = self.add_asset(data_url)
-            if name:
-                page["images"].append(name)
-        page["updated"] = _now_iso()
-        self._save_pages(pages)
-        return page
-
-    def remove_image(self, page_id: str, file: str) -> dict[str, Any] | None:
-        pages = self.list_pages()
-        page = next((item for item in pages if item["id"] == page_id), None)
-        if page is None or file not in page["images"]:
-            return page
-        page["images"] = [name for name in page["images"] if name != file]
-        self.asset_path(file).unlink(missing_ok=True)
-        self._save_pages(pages)
-        return page
+    def sweep_assets(self) -> int:
+        """清掉沒有任何地方用到的圖片（例如貼上後又刪掉的）。只清放了一天以上的，回傳清掉幾個。
+        筆記、隨手記、留底、備份、最近刪除、復原資料只要有一處提到檔名就保留。"""
+        files = [file for file in self.path("assets").iterdir() if file.is_file()
+                 and datetime.now() - datetime.fromtimestamp(file.stat().st_mtime) > ASSET_SWEEP_MIN_AGE]
+        if not files:
+            return 0
+        used: set[str] = set()
+        sources = [self.path("pages.json"), self.path("undo.json")]
+        for folder, pattern in (("notes", "*.html"), (".history", "*"), (".trash", "*.json"), ("archive", "*.json")):
+            sources.extend(self.path(folder).rglob(pattern))
+        names = [file.name for file in files]
+        for source in sources:
+            try:
+                text = source.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                if source.is_file():
+                    return 0  # 有檔案讀不了就不清，寧可多留
+                continue
+            used.update(name for name in names if name in text)
+        removed = 0
+        for file in files:
+            if file.name not in used:
+                file.unlink(missing_ok=True)
+                removed += 1
+        return removed
 
     def delete_page(self, page_id: str) -> None:
         pages = self.list_pages()
@@ -309,6 +355,7 @@ class Store:
         self._write(self.resolve_note(target), format_note_file(meta, html))
         if rel and rel != target:
             self._remove_files(rel)
+            self._retarget_reminders(rel, target)
         one_line_summary = re.sub(r"\r?\n", " ", summary)
         front = ["---", f"title: {title}", f"category: {category}", f"tags: [{', '.join(tags)}]", f"updated: {date_str()}",
                  f"summary: {one_line_summary}", "---", "", f"# {title}", "", str(note.get("md") or html_to_text(html)).strip(), ""]
@@ -426,6 +473,8 @@ class Store:
                 if self.kb_path(rel).exists():
                     previous_md = self.kb_path(rel).read_text(encoding="utf-8")
             new_rel = self.write_note(item)
+            for reminder in item.get("reminders") or []:
+                self.add_reminder({**reminder, "rel": new_rel}, batch=at)
             undo["notes"].append({"rel": new_rel, "prevRel": rel if previous is not None else None, "prev": previous, "prevMd": previous_md})
             log.insert(0, {"at": at, "rel": new_rel, "title": item.get("title", ""), "digest": item.get("digest") or "", "isNew": previous is None})
             saved.append({"rel": new_rel, "title": item.get("title", "")})
@@ -453,6 +502,7 @@ class Store:
                 if note["prevMd"] is not None:
                     self._write(self.kb_path(note["prevRel"]), note["prevMd"])
         self._save_pages(undo["pages"] + [page for page in self.list_pages() if _has_content(page)])
+        self._save_reminders([item for item in self.list_reminders() if item.get("batch") != undo["at"]])
         log = [entry for entry in self._read_json(self.path("log.json"), []) if entry.get("at") != undo["at"]]
         self._write_json(self.path("log.json"), log)
         self.path("undo.json").unlink(missing_ok=True)
@@ -460,3 +510,77 @@ class Store:
 
     def list_log(self) -> list[dict[str, Any]]:
         return self._read_json(self.path("log.json"), [])
+
+    # ---------- 提醒 ----------
+
+    def list_reminders(self) -> list[dict[str, Any]]:
+        """每一筆：title 要做的事；due 提醒時間；alertAt 下一次要跳通知的時間（延後時會往後移）；
+        shown 這次的通知跳過了沒；done 完成了沒；rel 相關的筆記；source 隨手記裡的原文。"""
+        items = self._read_json(self.path("reminders.json"), [])
+        items = [item for item in items if isinstance(item, dict) and parse_due(item.get("due"))] if isinstance(items, list) else []
+        return sorted(items, key=lambda item: item["due"])
+
+    def _save_reminders(self, items: list[dict[str, Any]]) -> None:
+        self._write_json(self.path("reminders.json"), items)
+
+    def add_reminder(self, data: dict[str, Any], batch: str | None = None) -> dict[str, Any]:
+        title = re.sub(r"\s+", " ", str(data.get("title") or "")).strip()[:REMINDER_TITLE_MAX_CHARS]
+        if not title:
+            raise ValueError("提醒要有內容。")
+        if not parse_due(data.get("due")):
+            raise ValueError("提醒時間的格式不對，請寫成 2026-01-31 14:30 這樣。")
+        due = str(data["due"])
+        item = {"id": _uid(), "title": title, "due": due, "alertAt": due, "shown": False, "done": False,
+                "rel": str(data.get("rel") or ""), "source": str(data.get("source") or ""), "created": _now_iso(), "batch": batch}
+        self._save_reminders([*self.list_reminders(), item])
+        return item
+
+    def update_reminder(self, reminder_id: str, changes: dict[str, Any]) -> dict[str, Any] | None:
+        """可以改 title、due、done。改了時間就重新排通知。"""
+        items = self.list_reminders()
+        item = next((entry for entry in items if entry["id"] == reminder_id), None)
+        if item is None:
+            return None
+        if "title" in changes:
+            title = re.sub(r"\s+", " ", str(changes["title"] or "")).strip()[:REMINDER_TITLE_MAX_CHARS]
+            if not title:
+                raise ValueError("提醒要有內容。")
+            item["title"] = title
+        if "due" in changes and changes["due"] != item["due"]:
+            if not parse_due(changes["due"]):
+                raise ValueError("提醒時間的格式不對，請寫成 2026-01-31 14:30 這樣。")
+            item.update(due=str(changes["due"]), alertAt=str(changes["due"]), shown=False)
+        if "done" in changes:
+            item["done"] = bool(changes["done"])
+        self._save_reminders(items)
+        return item
+
+    def snooze_reminder(self, reminder_id: str, until: datetime) -> None:
+        items = self.list_reminders()
+        for item in items:
+            if item["id"] == reminder_id:
+                item.update(alertAt=until.strftime(DUE_FORMAT), shown=False, done=False)
+        self._save_reminders(items)
+
+    def delete_reminder(self, reminder_id: str) -> None:
+        self._save_reminders([item for item in self.list_reminders() if item["id"] != reminder_id])
+
+    def alerts(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        """時間到了、還沒完成的提醒。"""
+        stamp = (now or datetime.now()).strftime(DUE_FORMAT)
+        return [item for item in self.list_reminders() if not item.get("done") and str(item.get("alertAt") or item["due"]) <= stamp]
+
+    def mark_alerts_shown(self, ids: list[str]) -> None:
+        items = self.list_reminders()
+        for item in items:
+            if item["id"] in ids:
+                item["shown"] = True
+        self._save_reminders(items)
+
+    def _retarget_reminders(self, old_rel: str, new_rel: str) -> None:
+        items = self.list_reminders()
+        if any(item.get("rel") == old_rel for item in items):
+            for item in items:
+                if item.get("rel") == old_rel:
+                    item["rel"] = new_rel
+            self._save_reminders(items)

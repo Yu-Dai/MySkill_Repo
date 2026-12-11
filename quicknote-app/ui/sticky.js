@@ -1,49 +1,66 @@
 const $ = (id) => document.getElementById(id);
-const text = $('text');
 let pages = [];
 let cur = 0;
 let dataDir = '';
+let ed = null; // 目前這一頁的編輯器
 let saveTimer = null;
 let dirty = false;
 
 const page = () => pages[cur];
 const hasContent = (p) => p.text.trim() || p.images.length;
+const imagesIn = (html) => [...html.matchAll(/assets\/([\w.-]+)"/g)].map((m) => m[1]);
 
 function status(message, isError = false) {
   $('status').textContent = message;
   $('foot').classList.toggle('is-error', isError);
 }
 
+// 把編輯器的內容收進頁面：html 是原樣，text 是整理時送給 AI 的文字
+function capture() {
+  const html = htmlOf(ed);
+  Object.assign(page(), { html, text: htmlToMarkdown(html, { capture: true }), images: imagesIn(html) });
+  return page();
+}
+
 async function flush() {
   clearTimeout(saveTimer);
-  if (!dirty || !page()) return;
+  if (!dirty || !page() || !ed) return;
   dirty = false;
-  page().text = text.value;
+  const p = capture();
   try {
-    await api.updatePage(page().id, text.value);
+    await api.updatePage(p.id, p.html, p.text);
     status('已自動儲存');
   } catch (e) {
+    dirty = true;
     status('沒有存成功：' + e.message, true);
   }
 }
 
+function touch() {
+  dirty = true;
+  status('');
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flush, 500);
+}
+
+// 每一頁用自己的編輯器，復原紀錄才不會跨頁
 function render() {
   const p = page();
-  text.value = p.text;
+  hideBubble();
+  ed?.destroy();
+  const host = el('div');
+  $('body').replaceChildren(host);
+  ed = mountNoteEditor(host, {
+    html: p.html,
+    placeholder: '想到什麼就寫，貼圖也可以。寫完按 Esc 收起，內容會自動儲存。',
+    dataDir: () => dataDir,
+    onUpdate: touch,
+  });
+  ed.pageId = p.id;
+  ed.loaded = p.html;
   $('pager').textContent = `${cur + 1} / ${pages.length}`;
   $('btnPrev').disabled = cur === 0;
   $('btnNext').disabled = cur === pages.length - 1;
-  const box = $('thumbs');
-  box.textContent = '';
-  for (const f of p.images) {
-    box.append(
-      el('div', { class: 'thumb' }, el('img', { src: api.assetUrl(dataDir, f), alt: '貼上的圖片' }),
-        el('button', { class: 'iconbtn', 'aria-label': '移除這張圖', html: icon('close'), onclick: async () => {
-          pages[cur] = await api.removeImage(p.id, f);
-          render();
-        } }))
-    );
-  }
   api.rememberPage(p.id);
 }
 
@@ -54,7 +71,12 @@ async function load(keepId) {
   pages = r.pages;
   dataDir = r.dataDir;
   cur = Math.max(0, pages.findIndex((p) => p.id === want));
-  render();
+  // 內容沒變就不重建編輯器，游標才不會跳掉
+  if (ed && ed.pageId === page().id && ed.loaded === page().html) {
+    $('pager').textContent = `${cur + 1} / ${pages.length}`;
+    $('btnPrev').disabled = cur === 0;
+    $('btnNext').disabled = cur === pages.length - 1;
+  } else render();
   status('');
 }
 
@@ -63,30 +85,14 @@ async function go(i) {
   await flush();
   cur = i;
   render();
-  text.focus();
+  ed.focus();
 }
 
 async function addPage() {
   await flush();
   const p = await api.addPage();
   await load(p.id);
-  text.focus();
-}
-
-async function addFiles(files) {
-  const urls = await Promise.all(
-    [...files].filter((f) => f && f.type.startsWith('image/')).map((f) => new Promise((res) => {
-      const r = new FileReader();
-      r.onload = () => res(r.result);
-      r.onerror = () => res(null);
-      r.readAsDataURL(f);
-    }))
-  );
-  if (!urls.filter(Boolean).length) return;
-  await flush();
-  pages[cur] = await api.addImages(page().id, urls.filter(Boolean));
-  render();
-  status('圖片已加入');
+  ed.focus();
 }
 
 async function organize(scope) {
@@ -95,28 +101,18 @@ async function organize(scope) {
   api.hideSticky();
 }
 
-text.addEventListener('input', () => {
-  dirty = true;
-  status('');
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(flush, 500);
-});
-text.addEventListener('paste', (e) => {
-  const files = [...e.clipboardData.items].filter((i) => i.kind === 'file').map((i) => i.getAsFile());
-  if (files.length) {
-    e.preventDefault();
-    addFiles(files);
-  }
-});
+// 圖片拖到編輯器以外的地方（標題列、頁尾）也收下來
 document.addEventListener('dragover', (e) => {
   e.preventDefault();
   document.body.classList.add('dragover');
 });
 document.addEventListener('dragleave', () => document.body.classList.remove('dragover'));
 document.addEventListener('drop', (e) => {
-  e.preventDefault();
   document.body.classList.remove('dragover');
-  addFiles(e.dataTransfer.files);
+  if (e.defaultPrevented) return; // 編輯器已經處理了
+  e.preventDefault();
+  const files = [...(e.dataTransfer?.files || [])].filter((f) => f.type.startsWith('image/'));
+  if (files.length) ed?.insertImages(files);
 });
 document.addEventListener('keydown', async (e) => {
   if (e.key === 'Escape') {
@@ -129,6 +125,13 @@ document.addEventListener('keydown', async (e) => {
   else if (e.altKey && e.key === 'ArrowRight') go(cur + 1);
 });
 addEventListener('blur', flush);
+// 點在內容下方的空白處也能開始打字
+$('body').addEventListener('mousedown', (e) => {
+  if (e.target === $('body')) {
+    e.preventDefault();
+    ed?.run('focusEnd');
+  }
+});
 
 $('btnPrev').addEventListener('click', () => go(cur - 1));
 $('btnNext').addEventListener('click', () => go(cur + 1));
@@ -139,26 +142,30 @@ $('btnHide').addEventListener('click', async () => {
 });
 $('btnOrganize').addEventListener('click', async () => {
   await flush();
+  if (ed) capture();
   const n = pages.filter(hasContent).length;
   showMenu($('btnOrganize'), [
     { label: '整理這一頁', disabled: !hasContent(page()), onPick: () => organize('page') },
     { label: `整理全部（${n} 頁）`, disabled: !n, onPick: () => organize('all') },
   ], { align: 'right' });
 });
-$('btnMore').addEventListener('click', () =>
+$('btnMore').addEventListener('click', () => {
+  if (ed) capture();
   showMenu($('btnMore'), [
     { label: '開啟筆記本', onPick: () => api.openNotebook() },
+    { label: '提醒', onPick: () => api.openNotebook({ type: 'reminders' }) },
     { label: '設定', onPick: () => api.openSettings() },
     { separator: true },
     { label: '刪除這一頁', danger: true, disabled: pages.length === 1 && !hasContent(page()), onPick: async () => {
       const ok = !hasContent(page()) || (await showDialog({ title: '刪除這一頁？', message: '這一頁的文字和圖片會一起刪掉，無法復原。', confirmText: '刪除這一頁', danger: true }));
       if (!ok) return;
+      clearTimeout(saveTimer);
       dirty = false;
       await api.deletePage(page().id);
       await load();
     } },
-  ], { align: 'right' })
-);
+  ], { align: 'right' });
+});
 
 // 讓殼層知道隨手記是不是正在使用：快捷鍵要靠這個決定是收起還是叫出來
 addEventListener('focus', () => api.stickyFocus(true));
@@ -189,9 +196,9 @@ const endResize = () => (resizing = null);
 grip.addEventListener('pointerup', endResize);
 grip.addEventListener('pointercancel', endResize);
 
-api.onStickyShown(() => text.focus());
+api.onStickyShown(() => ed?.focus());
 api.onDataChanged(() => {
   if (!dirty) load();
 });
 api.onProgress((p) => p.message && status(p.message));
-load().then(() => text.focus());
+load().then(() => ed.focus());

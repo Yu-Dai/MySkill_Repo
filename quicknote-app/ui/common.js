@@ -1,4 +1,4 @@
-// 三個視窗共用：圖示、自訂控制項（下拉、對話框、通知）、筆記內容的過濾與轉換、編輯工具列。
+// 所有視窗共用：圖示、自訂控制項（下拉、對話框、通知）、筆記內容的過濾與轉換、編輯工具列。
 // 依 sam-brand 規範：不用瀏覽器原生控制項，圖示一律用 SVG。
 
 const LEVEL_NAMES = { 1: '只排版歸類', 2: '修正語句', 3: '濃縮改寫', 4: '可自行補充', 5: '自訂 Prompt' };
@@ -20,6 +20,7 @@ const ICONS = {
   inbox: '<path d="M4 13l2.5-8h11L20 13v6H4v-6z"/><path d="M4 13h5a3 3 0 006 0h5"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   alert: '<path d="M12 4l9 16H3L12 4z"/><path d="M12 10v4.5M12 17.2v.3"/>',
+  bell: '<path d="M6.5 16.5V11a5.5 5.5 0 0111 0v5.5l1.5 2H5l1.5-2z"/><path d="M10 20.5a2.2 2.2 0 004 0"/>',
   undo: '<path d="M8 5L4 9l4 4"/><path d="M4 9h10a5 5 0 010 10h-3"/>',
   redo: '<path d="M16 5l4 4-4 4"/><path d="M20 9H10a5 5 0 000 10h3"/>',
   sidebar: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9.5 5v14"/>',
@@ -196,10 +197,38 @@ function toast(message, { kind = 'info', action, duration = 5000 } = {}) {
   if (duration) setTimeout(() => t.remove(), kind === 'error' ? duration * 2 : duration);
 }
 
+// ---------- 提醒的時間 ----------
+// 提醒時間在程式裡的寫法是 2026-01-31T14:30（使用者電腦的當地時間）；畫面上的輸入欄寫成 2026-01-31 14:30。
+const DEFAULT_REMINDER_TIME = '09:00';
+const WEEKDAYS = '日一二三四五六';
+const pad2 = (n) => String(n).padStart(2, '0');
+const dayKey = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const dueOf = (d) => `${dayKey(d)}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+const dueInput = (due) => String(due || '').replace('T', ' ');
+// 使用者打的時間 → 程式的寫法；看不懂回傳 null。只打日期時用預設時間。
+function parseDueInput(text) {
+  const m = String(text || '').trim().match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T]+(\d{1,2})[:：](\d{2}))?$/);
+  if (!m) return null;
+  const [hh, mm] = m[4] ? [Number(m[4]), Number(m[5])] : DEFAULT_REMINDER_TIME.split(':').map(Number);
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), hh, mm);
+  if (d.getMonth() !== Number(m[2]) - 1 || d.getDate() !== Number(m[3]) || hh > 23 || mm > 59) return null;
+  return dueOf(d);
+}
+// 給人看的時間：今天 14:30、明天 09:00、1/31（六）14:30
+function formatDue(due) {
+  const d = new Date(due);
+  if (Number.isNaN(d.getTime())) return String(due || '');
+  const today = new Date();
+  const days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000);
+  const near = { '-1': '昨天', 0: '今天', 1: '明天', 2: '後天' }[days];
+  const year = d.getFullYear() === today.getFullYear() ? '' : `${d.getFullYear()}/`;
+  return `${near || `${year}${d.getMonth() + 1}/${d.getDate()}（${WEEKDAYS[d.getDay()]}）`} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
 // ---------- 筆記內容：只允許固定的一組元件 ----------
 const ALLOWED = {
   H2: [], H3: [], P: [], UL: ['todo'], OL: [], LI: ['done'], TABLE: [], THEAD: [], TBODY: [], TR: [], TH: [], TD: [],
-  PRE: [], CODE: [], STRONG: [], EM: [], MARK: ['hl-green', 'hl-blue'], BR: [], FIGURE: [], FIGCAPTION: [], IMG: [], A: [],
+  PRE: [], CODE: [], STRONG: [], EM: [], MARK: ['hl-green', 'hl-blue'], BR: [], FIGURE: ['w-s', 'w-m', 'w-l'], FIGCAPTION: [], IMG: [], A: [],
   DETAILS: [], SUMMARY: [], ASIDE: ['callout', 'warn', 'key', 'ai'],
   SPAN: ['c-red', 'c-blue', 'c-green', 'c-orange', 'c-gray', 's-large', 's-small'],
 };
@@ -283,8 +312,11 @@ function sanitize(html) {
   return [...box.children].map((n) => n.outerHTML).join('\n');
 }
 
-// ---------- HTML → Markdown（給知識庫用） ----------
-function htmlToMarkdown(html) {
+// ---------- HTML → Markdown ----------
+// 預設是給知識庫用的 Markdown。capture 為 true 時是隨手記送給 AI 的文字：
+// 螢光寫成 ==重點==，圖片寫成 [圖片: 檔名]（留在原本的位置，AI 才知道圖片在哪句話旁邊）。
+const imageMarker = (img) => `[圖片: ${(img.getAttribute('src') || '').split('/').pop()}]`;
+function htmlToMarkdown(html, { capture = false } = {}) {
   const root = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html').body;
   const inline = (node) =>
     [...node.childNodes]
@@ -295,11 +327,11 @@ function htmlToMarkdown(html) {
         switch (n.tagName) {
           case 'STRONG': return t.trim() ? `**${t.trim()}**` : '';
           case 'EM': return t.trim() ? `*${t.trim()}*` : '';
-          case 'MARK': return t.trim() ? `**${t.trim()}**` : '';
+          case 'MARK': return !t.trim() ? '' : capture ? `==${t.trim()}==` : `**${t.trim()}**`;
           case 'CODE': return '`' + n.textContent + '`';
           case 'A': return `[${t}](${n.getAttribute('href')})`;
           case 'BR': return '\n';
-          case 'IMG': return `![${n.getAttribute('alt') || '圖片'}](${n.getAttribute('src')})`;
+          case 'IMG': return capture ? imageMarker(n) : `![${n.getAttribute('alt') || '圖片'}](${n.getAttribute('src')})`;
           case 'UL': case 'OL': return '\n' + list(n, 1);
           default: return t;
         }
@@ -330,6 +362,7 @@ function htmlToMarkdown(html) {
       case 'FIGURE': {
         const img = n.querySelector('img');
         const cap = n.querySelector('figcaption');
+        if (capture) return [img ? imageMarker(img) : '', cap ? inline(cap).trim() : ''].filter(Boolean).join('\n');
         return [img ? `![${img.getAttribute('alt') || '圖片'}](${img.getAttribute('src')})` : '', cap ? `*${inline(cap).trim()}*` : ''].filter(Boolean).join('\n');
       }
       case 'ASIDE': {

@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import functools
 import logging
+from datetime import datetime
 from typing import Any, Callable
 
 from . import osutil
-from .core import WINDOW_STICKY, AppCore
+from .core import WINDOW_ALERT, WINDOW_STICKY, AppCore
+from .store import DUE_FORMAT
 from .modelclient import ModelError
 
 log = logging.getLogger("quicknote")
@@ -57,21 +59,9 @@ class Api:
         return page
 
     @_exposed()
-    def update_page(self, page_id: str, text: str) -> None:
-        self._core.store.update_page(str(page_id), text)
+    def update_page(self, page_id: str, html: str, text: str) -> None:
+        self._core.store.update_page(str(page_id), html, text)
         self._core.changed(skip=WINDOW_STICKY)  # 隨手記自己正在打字，不用通知它
-
-    @_exposed()
-    def add_images(self, page_id: str, data_urls: list[str]) -> dict[str, Any] | None:
-        page = self._core.store.add_images(str(page_id), data_urls if isinstance(data_urls, list) else [])
-        self._core.changed()
-        return page
-
-    @_exposed()
-    def remove_image(self, page_id: str, file: str) -> dict[str, Any] | None:
-        page = self._core.store.remove_image(str(page_id), str(file))
-        self._core.changed()
-        return page
 
     @_exposed()
     def delete_page(self, page_id: str) -> None:
@@ -103,13 +93,13 @@ class Api:
     @_exposed()
     def commit(self, items: list[dict[str, Any]], page_ids: list[str]) -> list[dict[str, str]]:
         saved = self._core.store.commit(items, page_ids)
-        self._core.changed()
+        self._core.reminders_changed()
         return saved
 
     @_exposed()
     def undo(self) -> bool:
         done = self._core.store.undo()
-        self._core.changed()
+        self._core.reminders_changed()
         return done
 
     # ---------- 筆記 ----------
@@ -175,6 +165,45 @@ class Api:
     @_exposed(locked=False)
     def read_clipboard(self) -> dict[str, str] | None:
         return osutil.read_clipboard()
+
+    # ---------- 提醒 ----------
+
+    @_exposed()
+    def list_alerts(self) -> dict[str, Any]:
+        """時間到了、還沒處理的提醒（提醒視窗用）。"""
+        return {"alerts": self._core.store.alerts(), "now": datetime.now().strftime(DUE_FORMAT)}
+
+    @_exposed()
+    def add_reminder(self, data: dict[str, Any]) -> dict[str, Any]:
+        item = self._core.store.add_reminder(data if isinstance(data, dict) else {})
+        self._core.reminders_changed()
+        return item
+
+    @_exposed()
+    def update_reminder(self, reminder_id: str, changes: dict[str, Any]) -> dict[str, Any] | None:
+        item = self._core.store.update_reminder(str(reminder_id), changes if isinstance(changes, dict) else {})
+        self._core.reminders_changed()
+        return item
+
+    @_exposed()
+    def snooze_reminder(self, reminder_id: str, minutes: Any) -> None:
+        try:
+            self._core.snooze_reminder(str(reminder_id), int(minutes))
+        except (TypeError, ValueError) as err:
+            raise ValueError("延後的時間不對。") from err
+
+    @_exposed()
+    def delete_reminder(self, reminder_id: str) -> None:
+        self._core.store.delete_reminder(str(reminder_id))
+        self._core.reminders_changed()
+
+    @_exposed()
+    def open_reminder(self, reminder_id: str) -> None:
+        self._core.open_reminder(str(reminder_id))
+
+    @_exposed()
+    def close_alert(self) -> None:
+        self._core.ui.hide(WINDOW_ALERT)
 
     # ---------- 設定 ----------
 

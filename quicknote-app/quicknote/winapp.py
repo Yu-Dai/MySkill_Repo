@@ -14,7 +14,7 @@ import webview
 
 from . import paths
 from .bridge import Api
-from .core import WINDOW_NOTEBOOK, WINDOW_SETTINGS, WINDOW_STICKY, AppCore
+from .core import WINDOW_ALERT, WINDOW_NOTEBOOK, WINDOW_SETTINGS, WINDOW_STICKY, AppCore
 from .hotkey import HotkeyListener
 
 log = logging.getLogger("quicknote")
@@ -22,6 +22,7 @@ log = logging.getLogger("quicknote")
 STICKY_WIDTH, STICKY_HEIGHT = 360, 320
 STICKY_MIN_WIDTH, STICKY_MIN_HEIGHT = 280, 200
 STICKY_MAX_WIDTH, STICKY_MAX_HEIGHT = 1200, 1200
+ALERT_WIDTH, ALERT_HEIGHT = 380, 300
 SCREEN_MARGIN = 24
 FALLBACK_TASKBAR_HEIGHT = 48
 ICON_SIZES = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (256, 256)]
@@ -123,6 +124,21 @@ def _hide_from_taskbar(window: Any) -> None:
         log.warning("無法把隨手記從工作列隱藏", exc_info=True)
 
 
+def _show_without_focus(window: Any) -> bool:
+    """顯示視窗但不搶走鍵盤焦點：提醒跳出來的時候，使用者可能正在別的程式裡打字。做不到就回傳 False。"""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        sw_shownoactivate = 4
+        ctypes.windll.user32.ShowWindow(int(window.native.Handle.ToInt64()), sw_shownoactivate)
+        return True
+    except Exception:  # noqa: BLE001 - 失敗就用一般的顯示方式
+        log.warning("無法不搶焦點地顯示提醒視窗", exc_info=True)
+        return False
+
+
 class WinUi:
     """core.Ui 的實作。"""
 
@@ -166,6 +182,10 @@ class WinUi:
              height=min(760, height - 2 * SCREEN_MARGIN), min_size=(760, 480), text_select=True)
         make(WINDOW_SETTINGS, "QuickNote 設定", "settings.html", width=600, height=min(820, height - 2 * SCREEN_MARGIN),
              min_size=(480, 480), text_select=True)
+        # 提醒視窗：固定出現在主螢幕右下角，蓋在其他視窗上面。
+        make(WINDOW_ALERT, "QuickNote 提醒", "alert.html", width=ALERT_WIDTH, height=ALERT_HEIGHT,
+             x=x + width - ALERT_WIDTH - SCREEN_MARGIN, y=y + height - ALERT_HEIGHT - SCREEN_MARGIN,
+             frameless=True, on_top=True, easy_drag=False, resizable=False)
 
     def _on_loaded(self, name: str) -> None:
         self._loaded[name].set()
@@ -182,6 +202,7 @@ class WinUi:
     def after_start(self) -> None:
         """GUI 迴圈開始後執行（在背景執行緒）。"""
         _hide_from_taskbar(self._windows[WINDOW_STICKY])
+        _hide_from_taskbar(self._windows[WINDOW_ALERT])
         try:
             self._start_tray()
         except Exception:  # noqa: BLE001 - 沒有系統匣圖示還是可以用熱鍵操作，不能因此整個起不來
@@ -196,6 +217,8 @@ class WinUi:
         if window is None:
             return
         self._visible[name] = True
+        if name == WINDOW_ALERT and _show_without_focus(window):
+            return
         window.show()
         try:
             window.restore()  # 被縮到工作列時要還原才看得到
@@ -269,6 +292,7 @@ class WinUi:
         menu = pystray.Menu(
             pystray.MenuItem(sticky_label, lambda: core.toggle_sticky(), default=True),
             pystray.MenuItem("開啟筆記本", lambda: core.open_notebook()),
+            pystray.MenuItem("提醒", lambda: core.open_notebook({"type": "reminders"})),
             pystray.MenuItem("整理全部隨手記", lambda: core.open_notebook({"type": "organize", "scope": "all", "pageId": None})),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("開啟筆記資料夾", lambda: core.open_notes_folder()),
@@ -282,6 +306,8 @@ class WinUi:
     def quit(self) -> None:
         self._remember_sticky()
         self._quitting = True
+        if self.core is not None:
+            self.core.stop()
         self._hotkey.stop()
         if self._tray is not None:
             self._tray.stop()

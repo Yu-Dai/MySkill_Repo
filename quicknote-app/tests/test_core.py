@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
+import time
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -18,6 +21,15 @@ PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUl
 UI = Path(__file__).resolve().parents[1] / "ui"
 
 
+def write_page(store: Store, page_id: str, text: str, images: int = 0, size: str = "") -> list[str]:
+    """照隨手記的做法存一頁：文字在前，圖片接在後面。回傳圖片檔名。"""
+    names = [store.add_asset(PNG) for _ in range(images)]
+    box = f' class="w-{size}"' if size else ""
+    html = "".join(f"<p>{line}</p>" for line in text.split("\n") if line) + "".join(f'<figure{box}><img src="../../assets/{name}" alt=""></figure>' for name in names)
+    store.update_page(page_id, html, "\n\n".join([text, *(f"[圖片: {name}]" for name in names)]))
+    return names
+
+
 class StoreTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -30,17 +42,58 @@ class StoreTest(unittest.TestCase):
         store = self.store
         first = store.list_pages()[0]
         self.assertIs(store.add_page()["id"] == first["id"], True, "已有空白頁時不再新增")
-        store.update_page(first["id"], "vpn 連不上")
+        write_page(store, first["id"], "vpn 連不上")
         second = store.add_page()
         self.assertNotEqual(second["id"], first["id"])
-        page = store.add_images(second["id"], [PNG, "data:text/plain;base64,AAAA"])
-        self.assertEqual(len(page["images"]), 1, "不是圖片的資料要略過")
-        self.assertTrue(store.asset_path(page["images"][0]).exists())
-        store.remove_image(second["id"], page["images"][0])
-        self.assertFalse(store.asset_path(page["images"][0]).exists())
+        self.assertIsNone(store.add_asset("data:text/plain;base64,AAAA"), "不是圖片的資料要略過")
+        names = write_page(store, second["id"], "看圖", images=1)
+        self.assertEqual(store.list_pages()[1]["images"], names, "圖片清單從內容裡算出來")
+        self.assertTrue(store.asset_path(names[0]).exists())
         store.delete_page(first["id"])
         store.delete_page(second["id"])
+        self.assertFalse(store.asset_path(names[0]).exists(), "刪掉頁面時圖片一起刪")
         self.assertEqual(len(store.list_pages()), 1, "至少留一頁")
+
+    def test_old_pages_are_upgraded(self) -> None:
+        store = self.store
+        store.path("pages.json").write_text(json.dumps([{"id": "p1", "text": "第一段\n同一段 <b>\n\n第二段", "images": ["a.png"], "updated": "2026-01-01T00:00:00.000Z"}]), encoding="utf-8")
+        page = store.list_pages()[0]
+        self.assertEqual(page["html"], '<p>第一段<br>同一段 &lt;b&gt;</p>\n<p>第二段</p>\n<figure><img src="../../assets/a.png" alt=""></figure>')
+        self.assertTrue(page["text"].endswith("第二段\n\n[圖片: a.png]"))
+        self.assertEqual(store.list_pages()[0], page, "轉過一次就不再轉")
+
+    def test_sweep_assets_keeps_anything_referenced(self) -> None:
+        store = self.store
+        used, orphan, fresh = (store.add_asset(PNG) for _ in range(3))
+        old = time.time() - 3 * 86400
+        for name in (used, orphan):
+            os.utime(store.asset_path(name), (old, old))
+        store.write_note({"title": "有圖", "category": "A", "html": f'<figure><img src="../../assets/{used}" alt=""></figure>'})
+        self.assertEqual(store.sweep_assets(), 1)
+        self.assertEqual((store.asset_path(used).exists(), store.asset_path(orphan).exists(), store.asset_path(fresh).exists()), (True, False, True),
+                         "有用到的留著；剛貼上的就算還沒用到也留著（可能只是還沒存檔）")
+
+    def test_reminders(self) -> None:
+        store = self.store
+        with self.assertRaises(ValueError):
+            store.add_reminder({"title": "沒時間", "due": "明天"})
+        with self.assertRaises(ValueError):
+            store.add_reminder({"title": " ", "due": "2026-12-15T15:00"})
+        later = store.add_reminder({"title": "交報告", "due": "2026-12-20T09:00"})
+        soon = store.add_reminder({"title": "開會", "due": "2026-12-15T15:00", "rel": "notes/A/x.html"})
+        self.assertEqual([item["title"] for item in store.list_reminders()], ["開會", "交報告"], "依時間排序")
+        self.assertEqual(store.alerts(datetime(2026, 12, 15, 14, 59)), [])
+        self.assertEqual([item["id"] for item in store.alerts(datetime(2026, 12, 15, 15, 0))], [soon["id"]])
+        store.snooze_reminder(soon["id"], datetime(2026, 12, 15, 16, 0))
+        self.assertEqual(store.alerts(datetime(2026, 12, 15, 15, 30)), [], "延後之後先不提醒")
+        self.assertEqual(len(store.alerts(datetime(2026, 12, 15, 16, 0))), 1)
+        self.assertEqual(store.list_reminders()[0]["due"], "2026-12-15T15:00", "延後不改原本的時間")
+        store.update_reminder(soon["id"], {"done": True})
+        self.assertEqual(store.alerts(datetime(2026, 12, 31, 0, 0)), [store.list_reminders()[1]], "完成的不再提醒")
+        store.update_reminder(later["id"], {"due": "2026-12-25T10:00", "title": "交 Q1 報告"})
+        self.assertEqual((store.list_reminders()[1]["alertAt"], store.list_reminders()[1]["title"]), ("2026-12-25T10:00", "交 Q1 報告"))
+        store.delete_reminder(later["id"])
+        self.assertEqual(len(store.list_reminders()), 1)
 
     def test_note_file_round_trip(self) -> None:
         store = self.store
@@ -92,7 +145,7 @@ class StoreTest(unittest.TestCase):
     def test_commit_and_undo(self) -> None:
         store = self.store
         page = store.list_pages()[0]
-        store.update_page(page["id"], "原文")
+        write_page(store, page["id"], "原文")
         existing = store.write_note({"title": "舊", "category": "A", "html": "<p>舊內容</p>", "md": "舊內容"})
         saved = store.commit([
             {"rel": existing, "title": "舊", "category": "A", "html": "<p>舊內容</p><p>新增</p>", "md": "舊內容\n\n新增", "digest": "加了一段"},
@@ -241,8 +294,7 @@ class OrganizerTest(unittest.TestCase):
     def test_route_restores_lost_lines_and_images(self) -> None:
         store = self.store
         first = store.list_pages()[0]
-        store.update_page(first["id"], "vpn 連不上 重開 gp\n還是不行就 ipconfig /flushdns\nQ1 報表 12/20 前交")
-        image = store.add_images(first["id"], [PNG])["images"][0]
+        image = write_page(store, first["id"], "vpn 連不上 重開 gp\n還是不行就 ipconfig /flushdns\nQ1 報表 12/20 前交", images=1)[0]
         route = {"groups": [
             {"title": "VPN", "category": "IT", "tags": ["vpn"], "summary": "s", "digest": "d", "items": [{"page": first["id"], "text": "vpn 連不上 重開 gp"}, {"page": "不存在", "text": "x"}], "images": ["假的.png"]},
             {"title": "vpn", "category": "IT", "items": [{"page": first["id"], "text": "Q1 報表 12/20 前交"}]},
@@ -263,8 +315,7 @@ class OrganizerTest(unittest.TestCase):
         old_html = "<h2>排除步驟</h2><ol><li>重開 GlobalProtect。</li><li>執行 <code>ipconfig /flushdns</code>，再重新連線一次確認。</li></ol>"
         store.write_note({"title": "VPN", "category": "IT", "tags": ["vpn"], "summary": "舊摘要", "html": old_html})
         page = store.list_pages()[0]
-        store.update_page(page["id"], "jira 要連 vpn 才能進\n\n報表 12/20 前交")
-        image = store.add_images(page["id"], [PNG])["images"][0]
+        image = write_page(store, page["id"], "jira 要連 vpn 才能進\n\n報表 12/20 前交", images=1)[0]
         route = {"groups": [
             {"title": "VPN", "category": "別的", "tags": ["jira"], "summary": "", "digest": "Jira 需要 VPN", "items": [{"page": page["id"], "text": "jira 要連 vpn 才能進"}], "images": [image]},
             {"title": "Q1 報表", "category": "專案", "items": [{"page": page["id"], "text": "報表 12/20 前交"}]},
@@ -291,6 +342,60 @@ class OrganizerTest(unittest.TestCase):
         self.assertEqual((merged["fallback"], merged["html"]), (False, good))
         self.assertIn("【使用者指定的整理方式】\n整理成條列", calls[0]["system"])
 
+    def test_images_stay_where_the_user_put_them(self) -> None:
+        store = self.store
+        page = store.list_pages()[0]
+        first, second = (store.add_asset(PNG) for _ in range(2))
+        html = f'<p>登入畫面</p><figure class="w-s"><img src="../../assets/{first}" alt=""></figure><p>錯誤訊息</p><figure><img src="../../assets/{second}" alt=""></figure>'
+        text = f"登入畫面\n\n[圖片: {first}]\n\n==錯誤訊息==\n\n[圖片: {second}]"
+        store.update_page(page["id"], html, text)
+        # 模型只照抄原文（含圖片記號），沒有另外列 images：圖片要跟著記號歸到這個主題。
+        route = {"groups": [{"title": "登入問題", "category": "IT", "items": [{"page": page["id"], "text": text}]}]}
+        chat, calls = scripted(route, {"登入問題": f'<p>登入畫面</p><figure><img src="../../assets/{first}" alt=""></figure><p><mark>錯誤訊息</mark></p>'})
+        result = Organizer(store, self.settings, chat).run(store.list_pages())["results"][0]
+        self.assertEqual(result["group"]["images"], [first, second])
+        self.assertIn(f'登入畫面\n\n<figure class="w-s"><img src="../../assets/{first}" alt=""></figure>\n\n==錯誤訊息==', calls[1]["text"], "送給模型的原文裡，圖片在原本的位置")
+        self.assertNotIn("# 另外要放進筆記的圖片", calls[1]["text"])
+        self.assertIn(f'<figure class="w-s"><img src="../../assets/{first}"', result["html"], "模型漏掉的圖片大小要補回去")
+        self.assertTrue(result["html"].endswith(f'<figure><img src="../../assets/{second}" alt=""></figure>'), "模型漏掉的圖片要補回去")
+
+    def test_reminders_are_suggested_then_added_on_commit(self) -> None:
+        store = self.store
+        page = store.list_pages()[0]
+        write_page(store, page["id"], "下週三 15:00 跟 Amy 開會\n月底前交報告\n有空再看文件")
+        year = datetime.now().year + 1
+        past = (datetime.now() - timedelta(days=2)).strftime("%Y-%m-%d")
+        route = {"groups": [{"title": "Q1", "category": "專案", "items": [{"page": page["id"], "text": "下週三 15:00 跟 Amy 開會\n月底前交報告\n有空再看文件"}], "reminders": [
+            {"title": "跟 Amy 開會", "date": f"{year}-03-04", "time": "15:00", "text": "下週三 15:00 跟 Amy 開會"},
+            {"title": "交報告", "date": f"{year}-03-31", "time": "", "text": "月底前交報告"},
+            {"title": "日期亂寫", "date": "下週", "time": "10:00"},
+            {"title": "已經過了", "date": past, "time": "10:00"},
+            {"title": "太遠", "date": "2099-01-01", "time": "10:00"},
+            "不是物件",
+        ]}]}
+        chat, calls = scripted(route, {"Q1": "<p>內容</p>"})
+        result = Organizer(store, self.settings, chat).run(store.list_pages())
+        found = result["results"][0]["reminders"]
+        self.assertEqual([(item["title"], item["due"], item["timeGuessed"], item["past"]) for item in found], [
+            ("跟 Amy 開會", f"{year}-03-04T15:00", False, False),
+            ("交報告", f"{year}-03-31T09:00", True, False),
+            ("已經過了", f"{past}T10:00", False, True),
+        ], "日期看不懂或離譜的丟掉；沒寫時間的用早上 9 點；過期的標出來")
+        self.assertIn("今天是 ", calls[0]["text"])
+        self.assertIn("記錄日期：", calls[0]["text"])
+        self.assertEqual(store.list_reminders(), [], "預覽階段不加入提醒")
+
+        item = result["results"][0]
+        saved = store.commit([{"rel": None, "title": item["title"], "category": item["category"], "html": item["html"], "reminders": found[:2]}], result["pageIds"])
+        reminders = store.list_reminders()
+        self.assertEqual([(entry["title"], entry["rel"], entry["source"]) for entry in reminders],
+                         [("跟 Amy 開會", saved[0]["rel"], "下週三 15:00 跟 Amy 開會"), ("交報告", saved[0]["rel"], "月底前交報告")])
+        moved = store.relocate(saved[0]["rel"], title="Q1 計畫")
+        self.assertEqual({entry["rel"] for entry in store.list_reminders()}, {moved}, "筆記改名後提醒跟著指到新位置")
+        manual = store.add_reminder({"title": "自己加的", "due": f"{year}-01-01T09:00"})
+        store.undo()
+        self.assertEqual([entry["id"] for entry in store.list_reminders()], [manual["id"]], "復原整理時，那次加入的提醒一起拿掉")
+
     def test_append_only_for_long_notes(self) -> None:
         store = self.store
         long_html = "<h2>舊</h2><p>" + "字" * 400 + "</p>"
@@ -313,6 +418,9 @@ class OrganizerTest(unittest.TestCase):
         self.assertEqual(markdown_to_html("1. a\n2. `b`"), "<ol>\n<li>a</li>\n<li><code>b</code></li>\n</ol>")
         with self.assertRaises(ModelError):
             Organizer(self.store, self.settings, lambda *_: "").run([{"id": "x", "text": " ", "images": []}])
+        mixed = "==重點==\n- [ ] 待辦\n- [x] 好了\n| 欄 | 值 |\n| --- | --- |\n| a | 1 |\n```\n<x>\n```"
+        self.assertEqual(markdown_to_html(mixed), '<p><mark>重點</mark></p>\n<ul class="todo">\n<li>待辦</li>\n<li class="done">好了</li>\n</ul>\n'
+                         "<table><thead><tr><th>欄</th><th>值</th></tr></thead><tbody><tr><td>a</td><td>1</td></tr></tbody></table>\n<pre><code>&lt;x&gt;</code></pre>")
 
 
 if __name__ == "__main__":

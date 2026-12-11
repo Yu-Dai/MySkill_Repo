@@ -1,5 +1,5 @@
 // 筆記編輯器：TipTap（ProseMirror）加上 QuickNote 自己的元件。
-// 打包成 src/ui/vendor/editor.js（npm run build:editor），畫面用 window.QNEditor 取用。
+// 打包成 ui/vendor/editor.js（npm run build:editor），畫面用 window.QNEditor 取用。
 // 這裡定義的節點與標記就是筆記允許的全部元件；貼進來的內容會被轉成這些元件。
 import { Editor, Node, Mark, Extension, mergeAttributes } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
@@ -11,7 +11,7 @@ import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import Link from '@tiptap/extension-link';
 import Placeholder from '@tiptap/extension-placeholder';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Plugin, PluginKey, Selection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
 const CALLOUT_KINDS = ['tip', 'warn', 'key', 'ai'];
@@ -70,6 +70,8 @@ const DetailsSummary = Node.create({
 });
 
 // 圖片：<figure><img src alt><figcaption>…</figcaption></figure>。src 存相對路徑，顯示時換成實際位置。
+// 顯示寬度是固定的幾種（<figure class="w-s">：小、w-m：中、w-l：大），沒有 class 就是原本的寬度。
+const FIGURE_SIZES = ['s', 'm', 'l'];
 const Figure = Node.create({
   name: 'figure',
   group: 'block',
@@ -79,19 +81,25 @@ const Figure = Node.create({
     return { resolve: (src) => src };
   },
   addAttributes() {
-    return { src: { default: '' }, alt: { default: '' }, caption: { default: '' } };
+    return { src: { default: '' }, alt: { default: '' }, caption: { default: '' }, size: { default: '' } };
   },
   parseHTML() {
-    const read = (img, cap) => ({ src: img.dataset.src || img.getAttribute('src') || '', alt: img.getAttribute('alt') || '', caption: cap ? cap.textContent : '' });
+    const read = (img, cap, box) => ({
+      src: img.dataset.src || img.getAttribute('src') || '',
+      alt: img.getAttribute('alt') || '',
+      caption: cap ? cap.textContent : '',
+      size: (box && FIGURE_SIZES.find((v) => box.classList.contains('w-' + v))) || '',
+    });
     return [
-      { tag: 'figure', getAttrs: (el) => (el.querySelector('img') ? read(el.querySelector('img'), el.querySelector('figcaption')) : false) },
-      { tag: 'img[src]', getAttrs: (el) => read(el, null) },
+      { tag: 'figure', getAttrs: (el) => (el.querySelector('img') ? read(el.querySelector('img'), el.querySelector('figcaption'), el) : false) },
+      { tag: 'img[src]', getAttrs: (el) => read(el, null, null) },
     ];
   },
   renderHTML({ node }) {
-    const { src, alt, caption } = node.attrs;
+    const { src, alt, caption, size } = node.attrs;
     const img = ['img', { src: this.options.resolve(src), 'data-src': src, alt }];
-    return caption ? ['figure', img, ['figcaption', caption]] : ['figure', img];
+    const box = FIGURE_SIZES.includes(size) ? { class: 'w-' + size } : {};
+    return caption ? ['figure', box, img, ['figcaption', caption]] : ['figure', box, img];
   },
 });
 
@@ -276,6 +284,7 @@ function create({ element, html = '', oldHtml = '', placeholder = '', resolveIma
     todo: () => c().toggleTaskList().run(),
     code: () => c().toggleCodeBlock().run(),
     insertHtml: (html) => c().insertContent(html).run(),
+    focusEnd: () => editor.commands.focus('end'),
     // 清單項目不能直接包成框：先移出清單再包
     callout: (kind) => c().setCallout(kind).run() || ['listItem', 'taskItem'].some((li) => editor.can().liftListItem(li) && c().liftListItem(li).setCallout(kind).run()),
     bold: () => c().toggleBold().run(),
@@ -292,7 +301,18 @@ function create({ element, html = '', oldHtml = '', placeholder = '', resolveIma
     deleteRow: () => c().deleteRow().run(),
     deleteCol: () => c().deleteColumn().run(),
     deleteTable: () => c().deleteTable().run(),
-    figure: (attrs) => c().insertContent({ type: 'figure', attrs }).run(),
+    // 插入圖片後把游標放到圖片後面（後面沒東西就補一個空段落），不然圖片是選取狀態，接著打字會把它蓋掉
+    figure: (attrs) => {
+      if (!c().insertContent({ type: 'figure', attrs }).run()) return false;
+      const { selection, doc } = editor.state;
+      if (selection.node?.type.name !== 'figure') return true;
+      const pos = selection.to;
+      return editor.chain().command(({ tr }) => {
+        if (pos >= doc.content.size) tr.insert(pos, editor.schema.nodes.paragraph.create());
+        tr.setSelection(Selection.near(tr.doc.resolve(pos), 1));
+        return true;
+      }).scrollIntoView().run();
+    },
     deleteSelection: () => c().deleteSelection().run(),
     figureAttrs: (attrs) => c().updateAttributes('figure', attrs).run(),
     unwrapCallout: () => c().lift('callout').run(),

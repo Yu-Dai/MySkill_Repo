@@ -51,12 +51,21 @@
 
 ```
 .venv\Scripts\python -m pip install -r requirements.txt --proxy http://<代理伺服器>:<埠>
-.venv\Scripts\python -m pip install -r requirements.txt --trusted-host pypi.org --trusted-host files.pythonhosted.org
+.venv\Scripts\python -m pip install -r requirements.txt --trusted-host pypi.org --trusted-host files.pythonhosted.org --trusted-host pypi.python.org
 ```
 
 第一行給需要代理伺服器的網路，第二行給憑證被公司設備替換、出現 SSL 錯誤的網路。公司有內部套件庫的話改用 `-i <內部套件庫網址>`。
 
 App 會常駐在右下角系統匣，再執行一次 `start.bat` 會叫出已經在執行的那一個。出問題時看記錄檔：`%LOCALAPPDATA%\QuickNote\quicknote.log`。
+
+## 給沒有安裝 Python 的同事用
+
+打包成一個資料夾，對方解壓縮後雙擊 `QuickNote.exe` 就能用，不需要 Python，也不需要安裝。
+
+1. 在已經能正常執行的這台電腦上，雙擊 `packaging\build.bat`（第一次會安裝 PyInstaller）。
+2. 完成後把整個 `dist\QuickNote` 資料夾壓縮起來交給同事。資料夾裡的檔案要放在一起，不能只拿 exe。
+
+對方的電腦需要 Windows 10/11 與 WebView2（Edge 的元件，一般已經裝好）。每個人的設定、金鑰與筆記都存在自己的電腦上，不會跟著資料夾帶過去。公司的防毒或應用程式管控可能會攔沒有簽章的 exe，被攔的話需要請 IT 放行。這份打包設定只在 Linux 上試過，還沒在 Windows 上實際跑過。
 
 ## 模型設定
 

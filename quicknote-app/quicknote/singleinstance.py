@@ -26,13 +26,13 @@ _lock_handle: Any = None
 
 
 def _info_file():
-    return paths.data_dir() / "instance.json"
+    return paths.app_dir() / "instance.json"
 
 
 def acquire() -> bool:
     """嘗試成為主要的那一個。成功回傳 True（鎖會保持到行程結束）。"""
     global _lock_handle  # noqa: PLW0603 - 鎖要活到行程結束
-    handle = open(paths.data_dir() / "instance.lock", "a+b")  # noqa: SIM115
+    handle = open(paths.app_dir() / "instance.lock", "a+b")  # noqa: SIM115
     try:
         if os.name == "nt":
             import msvcrt

@@ -17,7 +17,7 @@ if not exist ".venv\Scripts\pythonw.exe" (
 ".venv\Scripts\python.exe" -c "import webview, pystray, PIL" >/dev/null 2>nul
 if errorlevel 1 (
   echo [QuickNote] Installing packages ...
-  ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt
+  ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt --trusted-host pypi.org --trusted-host files.pythonhosted.org --trusted-host pypi.python.org
   if errorlevel 1 goto :pipfailed
 )
 

@@ -58,7 +58,7 @@
 需要 Python 3.11 以上，以及 Windows 10/11 內建的 WebView2（Edge 的元件，一般已經裝好）。不需要 Node.js。
 
 1. 安裝 [Python](https://www.python.org/downloads/windows/)，安裝時勾選「Add python.exe to PATH」。
-2. 雙擊 `start.bat`。第一次會在這個資料夾建立 `.venv` 並安裝三個套件（pywebview、pystray、pillow），之後直接啟動。
+2. 雙擊 `start.bat`。第一次會依序建立 `.venv`、安裝三個套件（pywebview、pystray、pillow）、啟動，每一步都會在視窗裡顯示；之後直接啟動。安裝時已經加上信任 PyPI 主機的參數，公司網路替換憑證時也裝得起來。
 3. 在跳出的設定視窗填模型資料，按「測試連線」。
 
 公司網路裝不了套件時，在這個資料夾開命令提示字元，自己執行安裝再雙擊 `start.bat`：
@@ -69,6 +69,8 @@
 ```
 
 第一行給需要代理伺服器的網路，第二行給憑證被公司設備替換、出現 SSL 錯誤的網路。公司有內部套件庫的話改用 `-i <內部套件庫網址>`。
+
+`start.bat` 每次都會檢查 `.venv`：第一次建到一半被關掉而壞掉的，會自動刪掉重建；套件沒裝完的，會從安裝那一步接著做。啟動後沒有畫面時，在命令提示字元執行 `start.bat debug`，QuickNote 會在那個視窗裡執行並顯示錯誤訊息。
 
 App 會常駐在右下角系統匣，再執行一次 `start.bat` 會叫出已經在執行的那一個。出問題時看記錄檔：`%LOCALAPPDATA%\QuickNote\quicknote.log`。
 

@@ -2,16 +2,16 @@
 'use strict';
 
 /**
- * 自我測試：在這台電腦上把每條路都走一遍，確認環境可用。
+ * 自我測試：在這台電腦上把「錄影 → 草稿 → 影片」實際走一遍，確認環境可用。
  *   node tests/selftest.js
- * 會用內附範例實際錄一支短片，再拿那支短片測試錄影後製。產物放在系統暫存資料夾。
+ * 先用 tests/fixture 的小網頁產生一段素材當作螢幕錄影，再配一份滑鼠紀錄做後製。
+ * 不會測 record（那要人實際操作）。產物放在系統暫存資料夾。
  */
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const manual = require('../scripts/lib/manual');
 
 const root = path.resolve(__dirname, '..');
 const demo = path.join(root, 'scripts', 'demo.js');
@@ -23,73 +23,53 @@ function run(...args) {
   return { ok: done.status === 0, text: (done.stdout || '') + (done.stderr || '') };
 }
 function record(name, ok, detail) { results.push({ name, ok }); console.log(`${ok ? '通過' : '失敗'}  ${name}${detail ? '\n      ' + String(detail).trim().split('\n').slice(-6).join('\n      ') : ''}`); }
-const fillTodos = (file) => fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/TODO[^"]*/g, '測試字幕'));
+const jsonl = (file, rows) => fs.writeFileSync(file, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
 
 (async () => {
-  const example = path.join(root, 'example', 'storyboard.json');
+  // 素材：檔名刻意帶空白與中文，確認路徑處理沒問題
+  let step = run('render', path.join(root, 'tests', 'fixture', 'storyboard.json'), `--out=${path.join(out, '螢幕 錄影.mp4')}`);
+  const produced = fs.readdirSync(out).find((name) => /^螢幕 錄影\.(mp4|webm)$/.test(name));
+  record('準備素材：產生一段當作螢幕錄影的影片', step.ok && !!produced && fs.statSync(path.join(out, produced)).size > 50000, step.ok ? `輸出 ${produced}` : step.text);
+  if (!produced) return finish();
+  const footage = path.join(out, produced);
+  const events = footage.replace(/\.[^.]+$/, '') + '.events.jsonl';
+  const draft = path.join(out, 'draft.json');
+  const meta = { type: 'meta', tool: 'record-screen', width: 2560, height: 1440 };
 
-  let step = run('probe', example);
-  record('probe：列出範例頁面的元素', step.ok && step.text.includes('#new-item'), step.ok ? '' : step.text);
+  // 還沒按結束：紀錄裡沒有 end
+  jsonl(events, [meta, { type: 'down', t: 5.0, x: 600, y: 400 }]);
+  step = run('post', `--video=${footage}`, `--out=${draft}`);
+  record('post：錄影還沒結束時擋下', !step.ok && step.text.includes('錄影還沒結束') && !fs.existsSync(draft), step.text.includes('錄影還沒結束') ? '' : step.text);
 
-  step = run('check', example);
-  record('check：快轉走一遍範例', step.ok && step.text.includes('檢查通過'), step.ok ? '' : step.text);
+  // 錄完：紀錄的時鐘比影片早 1 秒開始（end 比影片長度多 1），螢幕是 2560x1440、影片是 1920x1080
+  const duration = Number((/，([\d.]+) 秒；/.exec(run('post', `--video=${footage}`, '--events=' + writeEmpty(), `--out=${path.join(out, 'probe.json')}`).text) || [])[1]);
+  jsonl(events, [meta, { type: 'down', t: 5.0, x: 640, y: 480 }, { type: 'mark', t: 9.0 }, { type: 'down', t: 12.0, x: 1920, y: 960 }, { type: 'end', t: duration + 1 }]);
+  step = run('post', `--video=${footage}`, `--out=${draft}`, '--max=12');
+  let board = null;
+  try { board = JSON.parse(fs.readFileSync(draft, 'utf8')); } catch (err) { /* 下面會記為失敗 */ }
+  const zoom = board && board.scenes[0].steps.find((s) => s.do === 'zoom');
+  const tapAt = board && board.scenes[0].steps.findIndex((s) => s.do === 'tap');
+  const before = board && board.scenes[0].steps[tapAt - 1];
+  const aligned = !!zoom && zoom.at[0] === 480 && zoom.at[1] === 360 && before && Math.abs(before.to - 4.0) < 0.05 && board.scenes.length === 2;
+  record('post：自動找到滑鼠紀錄，換算位置與時間，排出推近', step.ok && aligned, step.ok && aligned ? '' : step.text + JSON.stringify(board && board.scenes[0].steps));
 
-  // 寫錯的 selector 要被擋下，並列出可用的元素
-  const broken = path.join(out, 'broken.json');
-  const board = JSON.parse(fs.readFileSync(example, 'utf8'));
-  board.serve.root = path.join(root, 'example', 'site');
-  board.scenes[0].steps[0].target = '#no-such-element';
-  fs.writeFileSync(broken, JSON.stringify(board));
-  step = run('check', broken);
-  record('check：selector 寫錯時擋下並列出可用元素', !step.ok && step.text.includes('下一步') && step.text.includes('#new-item'), step.text.includes('下一步') ? '' : step.text);
+  step = run('frames', `--video=${footage}`, '--every=4', `--out=${path.join(out, 'frames.png')}`);
+  record('frames：影片抽格', step.ok && fs.existsSync(path.join(out, 'frames.png')), step.ok ? '' : step.text);
 
-  const video = path.join(out, 'example.mp4');
-  step = run('render', example, `--out=${video}`);
-  const produced = fs.readdirSync(out).find((name) => name.startsWith('example.') && /\.(mp4|webm)$/.test(name));
-  record('render：錄製範例影片', step.ok && !!produced && fs.statSync(path.join(out, produced)).size > 50000 && fs.existsSync(path.join(out, 'example-sheet.png')), step.ok ? `輸出 ${produced}` : step.text);
-
-  // 網頁側錄：用程式代替人操作一遍
-  try {
-    const scenes = await manual.recordPage({
-      serve: { root: path.join(root, 'example', 'site') }, dir: out, url: '/index.html', size: [640, 620], sourceId: 'app',
-      drive: async (page) => {
-        await page.click('#new-item'); await page.keyboard.type('買牛奶'); await page.keyboard.press('Enter');
-        await page.keyboard.press('F9');
-        await page.click('#tab-open');
-        await page.waitForTimeout(200);
-      },
-    });
-    const first = scenes[0] && scenes[0].steps[0];
-    const ok = scenes.length === 2 && first.do === 'type' && first.text === '買牛奶' && first.enter === true && scenes[1].steps[0].target === '#tab-open';
-    record('capture：側錄網頁操作並整理成步驟', ok, ok ? '' : JSON.stringify(scenes));
-    if (ok) {
-      const draft = path.join(out, 'captured.json');
-      fs.writeFileSync(draft, JSON.stringify({ title: '測試', serve: { root: path.join(root, 'example', 'site') }, sources: { app: { page: '/index.html', size: [640, 620] } }, scenes }));
-      const blocked = run('check', draft);
-      fillTodos(draft);
-      const passed = run('check', draft);
-      record('capture：草稿留著 TODO 時擋下，填好後通過', !blocked.ok && passed.ok, passed.ok ? '' : passed.text);
-    }
-  } catch (err) { record('capture：側錄網頁操作並整理成步驟', false, err.what || err.message); }
-
-  // 錄影後製：拿剛剛錄好的影片當素材，配一份假的滑鼠紀錄
-  if (produced) {
-    const footage = path.join(out, produced);
-    const events = path.join(out, 'events.jsonl');
-    fs.writeFileSync(events, [{ type: 'meta', width: 1920, height: 1080 }, { type: 'down', t: 4.0, x: 500, y: 300 }, { type: 'mark', t: 8.0 }, { type: 'down', t: 11.0, x: 1400, y: 700 }].map((row) => JSON.stringify(row)).join('\n'));
-    const draft = path.join(out, 'footage.json');
-    step = run('post', `--video=${footage}`, `--events=${events}`, `--out=${draft}`, '--max=12');
-    record('post：依滑鼠紀錄排出推近與快轉', step.ok && fs.existsSync(draft) && JSON.parse(fs.readFileSync(draft, 'utf8')).scenes.length === 2, step.ok ? '' : step.text);
-    step = run('frames', `--video=${footage}`, '--every=4', `--out=${path.join(out, 'frames.png')}`);
-    record('frames：影片抽格', step.ok && fs.existsSync(path.join(out, 'frames.png')), step.ok ? '' : step.text);
-    if (fs.existsSync(draft)) {
-      fillTodos(draft);
-      step = run('render', draft, `--out=${path.join(out, 'footage-demo.mp4')}`);
-      record('render：錄影素材的後製輸出', step.ok && fs.readdirSync(out).some((name) => name.startsWith('footage-demo.')), step.ok ? '' : step.text);
-    }
+  if (board) {
+    const blocked = run('check', draft);
+    fs.writeFileSync(draft, fs.readFileSync(draft, 'utf8').replace(/TODO[^"]*/g, '測試字幕'));
+    const passed = run('check', draft);
+    record('check：草稿留著 TODO 時擋下，填好後通過', !blocked.ok && blocked.text.includes('TODO') && passed.ok, passed.ok ? '' : passed.text);
+    step = run('render', draft, `--out=${path.join(out, 'final.mp4')}`);
+    record('render：輸出影片與總覽圖', step.ok && fs.readdirSync(out).some((name) => /^final\.(mp4|webm)$/.test(name)) && fs.existsSync(path.join(out, 'final-sheet.png')), step.ok ? '' : step.text);
   }
+  finish();
+})();
 
+function writeEmpty() { const file = path.join(out, 'empty.jsonl'); jsonl(file, [{ type: 'meta' }]); return file; }
+function finish() {
   const failed = results.filter((item) => !item.ok).length;
   console.log(`\n${failed === 0 ? '全部通過' : `有 ${failed} 項失敗`}。產物在 ${out}`);
   process.exit(failed === 0 ? 0 : 1);
-})();
+}

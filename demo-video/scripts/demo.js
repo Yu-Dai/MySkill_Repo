@@ -3,10 +3,11 @@
 
 /**
  * demo-video 的指令入口。
- *   node demo.js probe  <分鏡表> <來源代號> [--scene N]   列出頁面上可以操作的元素
+ *   node demo.js record --out=<錄影檔>                     Windows：開始錄螢幕與滑鼠點擊
+ *   node demo.js post   --video=<錄影檔> --out=<草稿>      依錄影產生分鏡表草稿
+ *   node demo.js frames --video=<錄影檔> --out=<圖>        把錄影抽格成一張圖
  *   node demo.js check  <分鏡表>                          快轉走一遍，確認每一步做得到
- *   node demo.js render <分鏡表> [--out 影片檔]            錄製並輸出影片與總覽圖
- *   node demo.js capture ...   node demo.js post ...   node demo.js frames ...   見 SKILL.md
+ *   node demo.js render <分鏡表> [--out=影片檔]            輸出影片與總覽圖
  */
 
 const path = require('path');
@@ -19,20 +20,6 @@ function parseArgs(argv) {
     if (match) flags[match[1]] = match[2] == null ? true : match[2]; else positional.push(arg);
   }
   return { positional, flags };
-}
-
-async function probe({ positional, flags }) {
-  const board = core.loadStoryboard(positional[0]);
-  const id = positional[1] || Object.keys(board.sources)[0];
-  if (!board.sources[id] || !board.sources[id].page) throw new core.Blocked(`「${id}」不是網頁來源。`, '只有網頁來源有元素可以列。圖片與影片要用 at: [x, y] 指定位置。', `可用的網頁來源：${Object.keys(board.sources).filter((k) => board.sources[k].page).join('、') || '（沒有）'}`, '不要猜 selector。');
-  const ctx = await core.openStage(board);
-  try {
-    if (flags.scene) await core.perform(ctx, 'check', () => {}, Number(flags.scene) - 1);
-    const rows = await core.listElements(ctx.frame(id));
-    console.log(`來源「${id}」（${board.sources[id].page}，${board.sources[id].size.join('x')}）${flags.scene ? `，在第 ${flags.scene} 個場景開始時` : '，剛載入時'}可以操作的元素：`);
-    console.log(core.formatElements(rows, Number(flags.limit) || 80));
-    console.log('\n「外」表示目前捲在畫面外，操作前先用 scroll。selector 可以直接貼進分鏡表的 target。');
-  } finally { await ctx.close(); }
 }
 
 async function check({ positional }) {
@@ -76,10 +63,10 @@ function report(board, marks, seconds, speed) {
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
   const args = parseArgs(rest);
-  const commands = { probe, check, render };
-  for (const name of ['capture', 'post', 'frames']) commands[name] = (a) => require('./lib/manual')[name](a);
-  if (!commands[command] || (args.positional.length === 0 && !['capture', 'post', 'frames'].includes(command))) {
-    console.log('用法：node demo.js <probe|check|render|capture|post|frames> <分鏡表或參數>。說明見 SKILL.md。');
+  const commands = { check, render };
+  for (const name of ['record', 'post', 'frames']) commands[name] = (a) => require('./lib/manual')[name](a);
+  if (!commands[command] || (args.positional.length === 0 && !['record', 'post', 'frames'].includes(command))) {
+    console.log('用法：node demo.js <record|post|frames|check|render> <分鏡表或參數>。說明見 SKILL.md。');
     process.exit(command ? 1 : 0);
   }
   try { await commands[command](args); } catch (err) {

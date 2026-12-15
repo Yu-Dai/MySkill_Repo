@@ -1,76 +1,129 @@
 <#
-  錄下整個主螢幕，同時記下滑鼠點擊的時間與位置，給 demo.js post 使用。
-      powershell -ExecutionPolicy Bypass -File record-screen.ps1 -Out demo-raw.mp4
-  F9 標記換場，F10 結束。需要 ffmpeg（放在 PATH，或用 -Ffmpeg 指定路徑）。
+  Records the primary screen with ffmpeg and logs mouse clicks for "demo.js post".
+  Normally started by:  node scripts/demo.js record --out=demo-raw.mp4
 
-  只查詢滑鼠左鍵、F9、F10 這三個按鍵的狀態，不安裝鍵盤掛鉤，也不記錄任何打字內容。
-  注意：這支腳本尚未在 Windows 上實際執行過。
+  Keys:  Ctrl+Alt+F9 = mark a new scene,  Ctrl+Alt+F10 = stop.
+  Only the state of the left mouse button, Ctrl, Alt, F9 and F10 is polled.
+  No keyboard hook is installed and nothing that is typed is recorded.
+
+  This file must stay pure ASCII: Windows PowerShell 5.1 reads a script without
+  a BOM in the system code page, which breaks any non-ASCII text in it.
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Out,
   [int]$Fps = 30,
-  [string]$Ffmpeg = "ffmpeg"
+  [string]$Ffmpeg = "ffmpeg",
+  [int]$Countdown = 3,
+  [switch]$Pause
 )
 
 $ErrorActionPreference = "Stop"
+$inv = [System.Globalization.CultureInfo]::InvariantCulture
+
+function Finish([int]$code) {
+  if ($Pause) { Read-Host "Press Enter to close this window" | Out-Null }
+  exit $code
+}
 
 Add-Type -Namespace DemoVideo -Name Native -MemberDefinition @"
+[StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
-[DllImport("user32.dll")] public static extern bool GetCursorPos(out System.Drawing.Point point);
-"@ -ReferencedAssemblies System.Drawing
+[DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
+[DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+"@
 
-Add-Type -AssemblyName System.Windows.Forms
-# 讓滑鼠座標和錄到的畫面用同一種像素（螢幕縮放不是 100% 時才會一致）
+# Cursor positions and the screen size are read in the same coordinate space,
+# and "post" rescales them to the video size, so display scaling does not matter.
 [DemoVideo.Native]::SetProcessDPIAware() | Out-Null
-$screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$width = [DemoVideo.Native]::GetSystemMetrics(0)
+$height = [DemoVideo.Native]::GetSystemMetrics(1)
 
-$VK_LBUTTON = 0x01; $VK_F9 = 0x78; $VK_F10 = 0x79
-$POLL_MS = 15
+$VK_LBUTTON = 0x01; $VK_CONTROL = 0x11; $VK_MENU = 0x12; $VK_F9 = 0x78; $VK_F10 = 0x79
+function Test-Key([int]$key) { return ([DemoVideo.Native]::GetAsyncKeyState($key) -band 0x8000) -ne 0 }
 
 $outPath = [System.IO.Path]::GetFullPath($Out)
-$logPath = [System.IO.Path]::ChangeExtension($outPath, $null).TrimEnd('.') + ".events.jsonl"
+$outDir = [System.IO.Path]::GetDirectoryName($outPath)
+if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
+$logPath = [System.IO.Path]::Combine($outDir, [System.IO.Path]::GetFileNameWithoutExtension($outPath) + ".events.jsonl")
+
+Write-Host ""
+Write-Host "  demo-video screen recorder"
+Write-Host "  --------------------------"
+Write-Host "  Ctrl+Alt+F9   mark a new scene"
+Write-Host "  Ctrl+Alt+F10  stop recording"
+Write-Host ""
+for ($i = $Countdown; $i -gt 0; $i--) { Write-Host "  Recording starts in $i ..."; Start-Sleep -Seconds 1 }
+
+# Keep this window out of the recording (no effect in some terminals; harmless).
+$console = [DemoVideo.Native]::GetConsoleWindow()
+if ($console -ne [IntPtr]::Zero) { [DemoVideo.Native]::ShowWindow($console, 6) | Out-Null }
+Start-Sleep -Milliseconds 400
 
 $info = New-Object System.Diagnostics.ProcessStartInfo
 $info.FileName = $Ffmpeg
-$info.Arguments = "-y -loglevel error -f gdigrab -framerate $Fps -draw_mouse 1 -i desktop -c:v libx264 -preset ultrafast -crf 16 -pix_fmt yuv420p `"$outPath`""
+# The crop keeps width and height even, which yuv420p requires.
+$info.Arguments = "-y -loglevel error -f gdigrab -framerate $Fps -draw_mouse 1 -i desktop -vf `"crop=trunc(iw/2)*2:trunc(ih/2)*2`" -c:v libx264 -preset ultrafast -crf 16 -pix_fmt yuv420p `"$outPath`""
 $info.UseShellExecute = $false
 $info.RedirectStandardInput = $true
-$process = [System.Diagnostics.Process]::Start($info)
 
-# ffmpeg 啟動到真正開始錄要一點時間；這段時間差之後可以用 post 的 --offset 微調
-Start-Sleep -Milliseconds 600
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
+try { $process = [System.Diagnostics.Process]::Start($info) }
+catch {
+  if ($console -ne [IntPtr]::Zero) { [DemoVideo.Native]::ShowWindow($console, 9) | Out-Null }
+  Write-Host "ERROR: cannot start ffmpeg ($Ffmpeg): $($_.Exception.Message)"
+  Finish 2
+}
 
 $log = New-Object System.IO.StreamWriter($logPath, $false, (New-Object System.Text.UTF8Encoding($false)))
-$log.WriteLine("{`"type`":`"meta`",`"width`":$($screen.Width),`"height`":$($screen.Height),`"offset`":0.6}")
+$log.AutoFlush = $true
+$log.WriteLine("{`"type`":`"meta`",`"tool`":`"record-screen`",`"width`":$width,`"height`":$height}")
 
-Write-Host "錄影中：$outPath"
-Write-Host "F9 標記換場，F10 結束。"
+function Now() { return $clock.Elapsed.TotalSeconds.ToString("0.000", $inv) }
 
-$wasDown = $false; $wasMark = $false
-$point = New-Object System.Drawing.Point
+$wasDown = $false; $wasMark = $false; $marks = 0
+$point = New-Object DemoVideo.Native+POINT
+$stopAt = $null
 try {
   while (-not $process.HasExited) {
-    $t = [math]::Round($clock.Elapsed.TotalSeconds, 3)
-    $down = ([DemoVideo.Native]::GetAsyncKeyState($VK_LBUTTON) -band 0x8000) -ne 0
+    $down = Test-Key $VK_LBUTTON
     if ($down -and -not $wasDown) {
       [DemoVideo.Native]::GetCursorPos([ref]$point) | Out-Null
-      $log.WriteLine("{`"type`":`"down`",`"t`":$t,`"x`":$($point.X),`"y`":$($point.Y)}")
+      $log.WriteLine("{`"type`":`"down`",`"t`":$(Now),`"x`":$($point.X),`"y`":$($point.Y)}")
     }
     $wasDown = $down
-    $mark = ([DemoVideo.Native]::GetAsyncKeyState($VK_F9) -band 0x8000) -ne 0
-    if ($mark -and -not $wasMark) { $log.WriteLine("{`"type`":`"mark`",`"t`":$t}"); Write-Host "已標記 $t 秒" }
+    $hot = (Test-Key $VK_CONTROL) -and (Test-Key $VK_MENU)
+    $mark = $hot -and (Test-Key $VK_F9)
+    if ($mark -and -not $wasMark) { $log.WriteLine("{`"type`":`"mark`",`"t`":$(Now)}"); $marks++; [Console]::Beep(880, 80) }
     $wasMark = $mark
-    if (([DemoVideo.Native]::GetAsyncKeyState($VK_F10) -band 0x8000) -ne 0) { break }
-    Start-Sleep -Milliseconds $POLL_MS
+    if ($hot -and (Test-Key $VK_F10)) { $stopAt = Now; break }
+    Start-Sleep -Milliseconds 15
   }
 }
 finally {
+  if (-not $process.HasExited) {
+    if ($null -eq $stopAt) { $stopAt = Now }
+    try { $process.StandardInput.Write("q"); $process.StandardInput.Flush() } catch { }
+    if (-not $process.WaitForExit(15000)) { $process.Kill() }
+  }
+  # "end" lets post line the click times up with the video: video time = t - (end - video length).
+  if ($null -ne $stopAt) { $log.WriteLine("{`"type`":`"end`",`"t`":$stopAt}") }
   $log.Close()
-  if (-not $process.HasExited) { $process.StandardInput.Write("q"); $process.WaitForExit(8000) | Out-Null }
+  if ($console -ne [IntPtr]::Zero) { [DemoVideo.Native]::ShowWindow($console, 9) | Out-Null }
 }
 
-Write-Host "完成。影片：$outPath"
-Write-Host "滑鼠紀錄：$logPath"
-Write-Host "下一步：node scripts/demo.js post --video=`"$outPath`" --events=`"$logPath`" --out=draft.json"
+$ok = ($null -ne $stopAt) -and (Test-Path -LiteralPath $outPath) -and ((Get-Item -LiteralPath $outPath).Length -gt 10000)
+Write-Host ""
+if (-not $ok) {
+  Write-Host "ERROR: ffmpeg stopped early (exit code $($process.ExitCode)) and no usable video was written."
+  Write-Host "Check the ffmpeg message above. It needs a full build with gdigrab and libx264."
+  Finish 3
+}
+[Console]::Beep(660, 150)
+Write-Host "Done. $marks scene mark(s)."
+Write-Host "Video : $outPath"
+Write-Host "Clicks: $logPath"
+Write-Host "Next  : tell the assistant the recording is finished."
+Finish 0

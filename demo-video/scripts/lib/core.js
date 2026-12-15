@@ -2,7 +2,7 @@
 
 /**
  * 共用核心：讀分鏡表、起本機伺服器、開瀏覽器、排版、照分鏡表演出、擷取畫面、合成影片。
- * 指令（render、check、probe、sheet…）都建立在這裡的函式上。
+ * 指令（check、render、post…）都建立在這裡的函式上。
  */
 
 const fs = require('fs');

@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * 人工線：人先操作一遍，工具記下過程，產生分鏡表草稿，再交給 render。
- *   capture  網頁：開一個真的瀏覽器視窗讓人操作，記下點了什麼、輸入了什麼
+ * 人先操作一遍並錄下來，工具產生分鏡表草稿，再交給 render。
+ *   record   Windows：另開視窗錄整個螢幕，同時記下滑鼠點擊
  *   post     錄影檔（可附滑鼠紀錄）：依點擊位置排出推近與快轉
  *   frames   把錄影檔的幾個時間點拼成一張圖，讓模型看懂錄了什麼
  */
@@ -10,6 +10,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawn } = require('child_process');
 const core = require('./core');
 const { Blocked } = core;
 
@@ -20,114 +21,40 @@ function need(flags, name, example) {
   return flags[name];
 }
 
-// ---------- capture：網頁側錄 ----------
+// ---------- record：啟動螢幕錄影 ----------
 
-/** 注入到被操作的頁面：把點擊、輸入、Enter、F9 回報給工具。selector 的產生方式和 probe 一致。 */
-function pageRecorder() {
-  if (window.__demoRecorder) return;
-  window.__demoRecorder = true;
-  const textOf = (el) => (el.getAttribute('aria-label') || el.placeholder || el.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 30);
-  function selectorOf(el) {
-    const tag = el.tagName.toLowerCase();
-    const text = textOf(el);
-    if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) return '#' + el.id;
-    if (text && text.length <= 20 && !/["\\]/.test(text) && !['input', 'textarea'].includes(tag) && [...document.querySelectorAll(tag)].filter((other) => textOf(other).includes(text)).length === 1) return `${tag}:has-text("${text}")`;
-    const cls = [...el.classList][0];
-    const css = cls ? `${tag}.${CSS.escape(cls)}` : tag;
-    return `${css} >> nth=${[...document.querySelectorAll(css)].indexOf(el)}`;
-  }
-  const actionable = (el) => el.closest('a,button,input,textarea,select,summary,label,[role=button],[role=tab],[onclick]') || el;
-  const send = (event) => window.__demoEvent(event);
-  document.addEventListener('click', (event) => {
-    const el = actionable(event.target);
-    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) && !['checkbox', 'radio', 'button', 'submit'].includes(el.type)) return; // 點進輸入框不算一步
-    send({ type: 'click', selector: selectorOf(el), text: textOf(el) });
-  }, true);
-  document.addEventListener('input', (event) => {
-    const el = event.target;
-    if (el.type === 'password') return send({ type: 'input', selector: selectorOf(el), value: '', secret: true }); // 密碼不記內容
-    if (['INPUT', 'TEXTAREA'].includes(el.tagName) && !['checkbox', 'radio'].includes(el.type)) send({ type: 'input', selector: selectorOf(el), value: el.value });
-  }, true);
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'F9') { event.preventDefault(); send({ type: 'mark' }); }
-    if (event.key === 'Enter' && ['INPUT', 'TEXTAREA'].includes(event.target.tagName) && !event.shiftKey) send({ type: 'enter', selector: selectorOf(event.target) });
-  }, true);
+/** 另開一個視窗執行 record-screen.ps1，馬上返回；錄影由使用者按快捷鍵結束。 */
+async function record({ flags }) {
+  const out = path.resolve(need(flags, 'out', 'demo-raw.mp4'));
+  if (process.platform !== 'win32') throw new Blocked('record 只能在 Windows 上執行。', '它靠 Windows 的螢幕擷取與 PowerShell。', '在其他系統請使用者用任何工具錄好螢幕，再直接執行 post --video=<錄影檔>。', '不要自己寫錄影程式。');
+  const ffmpeg = core.findFfmpeg();
+  if (!ffmpeg || !ffmpeg.full) throw new Blocked('找不到可以錄螢幕的 ffmpeg。', '錄影需要完整版的 ffmpeg（含 gdigrab 與 libx264）；Playwright 自帶的精簡版不行。', '請使用者準備 ffmpeg.exe，放進 PATH，或設定環境變數 FFMPEG 指向它，再執行一次。', '不要改用別的方式錄影，也不要自己寫錄影程式。');
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  const log = eventsPathOf(out);
+  if (fs.existsSync(log)) fs.unlinkSync(log);
+  const script = path.join(__dirname, '..', 'record-screen.ps1');
+  // detached 的子程序在 Windows 上會有自己的主控台視窗，這個指令可以馬上返回
+  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Out', out, '-Ffmpeg', ffmpeg.bin, '-Pause'], { detached: true, stdio: 'ignore', windowsHide: false });
+  child.on('error', () => {});
+  child.unref();
+  console.log(`已開啟錄影視窗，倒數 3 秒後開始錄整個主螢幕。\n影片會存到：${out}`);
+  console.log('請把下面這段話轉告使用者，然後等使用者說「錄好了」，不要自己繼續：\n  - 照想展示的順序操作一遍，慢一點、每個重點停一下\n  - 每換一個重點按 Ctrl+Alt+F9（會嗶一聲，之後變成一個場景）\n  - 全部做完按 Ctrl+Alt+F10 結束');
+  console.log(`使用者說錄好之後的下一步：node scripts/demo.js post --video="${out}" --out=draft.json`);
 }
 
-/** 把側錄到的事件整理成步驟：連續輸入合併成一個 type，Enter 併進前一個 type。 */
-function eventsToScenes(events, sourceId) {
-  const scenes = [];
-  let steps = [];
-  let typing = null;
-  const flush = () => { if (typing) { steps.push(typing); typing = null; } };
-  const cut = () => { flush(); if (steps.length > 0) scenes.push({ source: sourceId, caption: TODO_CAPTION, sub: '', steps }); steps = []; };
-  for (const event of events) {
-    if (event.type === 'input') {
-      if (typing && typing.target === event.selector) typing.text = event.value;
-      else { flush(); typing = { do: 'type', target: event.selector, text: event.value, _t: event.t, ...(event.secret ? { _note: '密碼欄位，內容沒有記錄，請改填示範用的值' } : {}) }; }
-    } else if (event.type === 'enter') {
-      if (typing && typing.target === event.selector) { typing.enter = true; flush(); } else { flush(); steps.push({ do: 'press', target: event.selector, key: 'Enter', _t: event.t }); }
-    } else if (event.type === 'click') { flush(); steps.push({ do: 'click', target: event.selector, _t: event.t, ...(event.text ? { _text: event.text } : {}) }); }
-    else if (event.type === 'mark') cut();
-  }
-  cut();
-  // 兩步之間隔很久，通常是在等畫面，提醒補上 waitFor
-  for (const scene of scenes) {
-    scene.steps.forEach((step, i) => { const prev = scene.steps[i - 1]; if (prev && step._t - prev._t > 4) step._note = `這一步和上一步隔了 ${(step._t - prev._t).toFixed(1)} 秒；如果是在等畫面出現，請在前面加一個 waitFor`; });
-  }
-  return scenes;
-}
-
-/**
- * 開瀏覽器讓人操作並記錄。drive 是測試用的：給了就由它代替人操作。
- * 回傳整理好的場景。
- */
-async function recordPage({ serve, dir, url, size, sourceId, drive }) {
-  const server = await core.startServer(serve, dir);
-  const browser = await core.launchBrowser({ headless: !!drive }) // 給人操作時一定要開出視窗;
-  try {
-    const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, deviceScaleFactor: 1, locale: 'zh-TW' });
-    const events = [];
-    const started = Date.now();
-    await context.exposeBinding('__demoEvent', (source, event) => { events.push({ ...event, t: (Date.now() - started) / 1000 }); if (event.type === 'mark') console.error(`[demo-video] 已標記：第 ${events.filter((e) => e.type === 'mark').length + 1} 個場景開始`); });
-    await context.addInitScript(pageRecorder);
-    const page = await context.newPage();
-    await page.goto(server.base + url);
-    if (drive) await drive(page);
-    else {
-      console.error('[demo-video] 瀏覽器已開啟。請照你要展示的順序操作一遍：\n  - 每換一個重點按 F9（之後會變成一個場景）\n  - 操作完直接關掉瀏覽器視窗');
-      await new Promise((resolve) => { page.on('close', resolve); browser.on('disconnected', resolve); });
-    }
-    return eventsToScenes(events, sourceId);
-  } finally { await browser.close().catch(() => {}); await server.close(); }
-}
-
-async function capture({ flags }) {
-  const out = path.resolve(need(flags, 'out', 'draft.json'));
-  const url = need(flags, 'url', '/index.html');
-  const size = String(flags.size || '1000x700').split('x').map(Number);
-  if (!flags.root && !flags.proxy) throw new Blocked('少了 --root 或 --proxy。', '要知道被展示的網頁從哪裡來。', '靜態網頁用 --root=<資料夾>；已經在跑的開發伺服器用 --proxy=http://localhost:3000。', '不要兩個都不給。');
-  const dir = path.dirname(out);
-  const serve = { ...(flags.root ? { root: path.relative(dir, path.resolve(flags.root)) || '.' } : {}), ...(flags.proxy ? { proxy: flags.proxy } : {}) };
-  const sourceId = flags.id || 'app';
-  const scenes = await recordPage({ serve, dir, url, size, sourceId });
-  if (scenes.length === 0) throw new Blocked('沒有記錄到任何操作。', '可能還沒操作就關掉視窗了。', '重新執行，在開啟的瀏覽器裡實際點擊或輸入。', '不要手寫一份假的紀錄。');
-  const board = { title: 'TODO：產品名稱', tagline: 'TODO：一句話介紹', outro: '', maxSeconds: 30, serve, sources: { [sourceId]: { page: url, size } }, scenes };
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(out, JSON.stringify(board, null, 2) + '\n');
-  console.log(`已寫出分鏡表草稿：${out}（${scenes.length} 個場景、${scenes.reduce((n, s) => n + s.steps.length, 0)} 步）`);
-  console.log('下一步：\n  1. 把每個 TODO 換成真的標題與字幕。\n  2. 檢查步驟：刪掉多餘的點擊、修正打錯的字；有 _note 的步驟照說明處理。\n  3. 在每個場景想強調的地方加一個 zoom。\n  4. node scripts/demo.js check <草稿>，通過後 render。');
-}
+const eventsPathOf = (video) => video.replace(/\.[^.\\/]+$/, '') + '.events.jsonl';
 
 // ---------- post：錄影檔後製 ----------
 
 /** 讀滑鼠紀錄（每行一個 JSON）。第一行可以是 meta：錄影範圍與時間差。 */
 function readEvents(file) {
   const rows = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter((line) => line.trim()).map((line, i) => {
-    try { return JSON.parse(line); } catch (err) { throw new Blocked(`滑鼠紀錄第 ${i + 1} 行不是合法的 JSON。`, '每一行要是一個 JSON 物件。', '確認檔案是 record-screen.ps1 產生的，沒有被其他程式改過。', '不要手動捏造紀錄。'); }
+    try { return JSON.parse(line); } catch (err) { throw new Blocked(`滑鼠紀錄第 ${i + 1} 行不是合法的 JSON。`, '每一行要是一個 JSON 物件。', '確認檔案是 record 指令產生的，沒有被其他程式改過。', '不要手動捏造紀錄。'); }
   });
   const meta = rows.find((row) => row.type === 'meta') || {};
-  return { meta, clicks: rows.filter((row) => row.type === 'down'), marks: rows.filter((row) => row.type === 'mark').map((row) => row.t) };
+  const end = rows.find((row) => row.type === 'end');
+  if (meta.tool === 'record-screen' && !end) throw new Blocked('錄影還沒結束。', '滑鼠紀錄裡還沒有結束的記號，影片檔這時候是不完整的。', '請使用者按 Ctrl+Alt+F10 結束錄影，等使用者說錄好了再執行一次。', '不要拿還在錄的檔案往下做。');
+  return { meta, end: end ? end.t : null, clicks: rows.filter((row) => row.type === 'down'), marks: rows.filter((row) => row.type === 'mark').map((row) => row.t) };
 }
 
 /** 問瀏覽器這支影片多長、多大。 */
@@ -175,13 +102,16 @@ const round = (n) => Math.round(n * 100) / 100;
 async function post({ flags }) {
   const video = path.resolve(need(flags, 'video', '錄影.mp4'));
   const out = path.resolve(need(flags, 'out', 'draft.json'));
-  if (!fs.existsSync(video)) throw new Blocked(`找不到影片 ${video}。`, '後製要有錄影檔。', '確認路徑。', '不要用別的影片代替。');
+  if (!fs.existsSync(video)) throw new Blocked(`找不到影片 ${video}。`, '後製要有錄影檔。', '確認路徑；如果剛啟動錄影，先等使用者說錄好了。', '不要用別的影片代替。');
+  if (fs.existsSync(eventsPathOf(video)) && !(flags.events && flags.events !== true)) readEvents(eventsPathOf(video)); // 還在錄就先擋下，不去讀寫到一半的影片
   const info = await videoInfo(video);
   let clicks = [], marks = [];
-  if (flags.events && flags.events !== true) {
-    const log = readEvents(path.resolve(flags.events));
+  const events = flags.events && flags.events !== true ? path.resolve(flags.events) : (fs.existsSync(eventsPathOf(video)) ? eventsPathOf(video) : null);
+  if (events) {
+    const log = readEvents(events);
     const region = log.meta.region || { x: 0, y: 0, width: log.meta.width || info.width, height: log.meta.height || info.height };
-    const offset = Number(flags.offset || log.meta.offset || 0); // 紀錄的時間比影片早或晚幾秒
+    // 紀錄的時鐘比影片早開始；有 end 時用「結束時間 − 影片長度」算出差多少
+    const offset = (log.end != null ? info.duration - log.end : Number(log.meta.offset || 0)) + (flags.offset != null && flags.offset !== true ? Number(flags.offset) : 0); // --offset 是在自動對齊之外再手動平移
     const sx = info.width / region.width, sy = info.height / region.height;
     clicks = log.clicks.map((c) => ({ t: c.t + offset, x: (c.x - region.x) * sx, y: (c.y - region.y) * sy })).filter((c) => c.t >= 0 && c.t <= info.duration && c.x >= 0 && c.y >= 0 && c.x <= info.width && c.y <= info.height);
     marks = log.marks.map((t) => t + offset).filter((t) => t > 0.5 && t < info.duration - 0.5);
@@ -199,7 +129,7 @@ async function post({ flags }) {
   fs.writeFileSync(out, JSON.stringify(board, null, 2) + '\n');
   console.log(`影片 ${info.width}x${info.height}，${info.duration.toFixed(1)} 秒；點擊 ${clicks.length} 次，標記 ${marks.length} 個。`);
   console.log(`已寫出分鏡表草稿：${out}（${scenes.length} 個場景）`);
-  console.log(`下一步：\n  1. 先看懂錄了什麼：node scripts/demo.js frames --video=<影片> --every=3 --out=frames.png，然後打開那張圖。\n  2. 把每個 TODO 換成真的標題與字幕。\n  3. ${clicks.length > 0 ? '推近與快轉已依點擊排好；想強調別的地方就加 zoom（at 是影片的像素座標）。' : '沒有滑鼠紀錄，所以沒有自動推近。看圖決定要強調的位置，加上 zoom（at 是影片的像素座標），並用 play 的 from、to、rate 剪掉或快轉空檔。'}\n  4. node scripts/demo.js check <草稿>，通過後 render。`);
+  console.log(`下一步：\n  1. 先看懂錄了什麼：node scripts/demo.js frames --video=<影片> --every=3 --out=frames.png，然後打開那張圖。\n  2. 把每個 TODO 換成真的標題與字幕。\n  3. ${clicks.length > 0 ? '推近與快轉已依點擊排好；想強調別的地方就加 zoom（at 是影片的像素座標）。' : '沒有滑鼠紀錄，所以沒有自動推近。看圖決定要強調的位置，加上 zoom（at 是影片的像素座標），並用 play 的 from、to、rate 剪掉或快轉空檔。'}\n  4. node scripts/demo.js check <草稿>，通過後 node scripts/demo.js render <草稿>。`);
 }
 
 // ---------- frames：影片抽格 ----------
@@ -242,4 +172,4 @@ async function frames({ flags }) {
   console.log(`已輸出 ${times.length} 格：${out}\n影片原始大小 ${info.width}x${info.height}；zoom 的 at 要用這個大小的像素座標（圖上的位置 ÷ 640 × ${info.width}）。`);
 }
 
-module.exports = { capture, post, frames, recordPage, eventsToScenes, footageSteps };
+module.exports = { record, post, frames, footageSteps };

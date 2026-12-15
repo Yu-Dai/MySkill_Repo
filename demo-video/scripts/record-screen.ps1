@@ -13,6 +13,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Out,
   [int]$Fps = 30,
   [string]$Ffmpeg = "ffmpeg",
+  [string]$Encoder = "libopenh264",
   [int]$Countdown = 3,
   [switch]$Pause
 )
@@ -62,10 +63,12 @@ $console = [DemoVideo.Native]::GetConsoleWindow()
 if ($console -ne [IntPtr]::Zero) { [DemoVideo.Native]::ShowWindow($console, 6) | Out-Null }
 Start-Sleep -Milliseconds 400
 
+$Codec = "-c:v libopenh264 -b:v 16M -g 60 -allow_skip_frames 0"
+if ($Encoder -eq "libx264") { $Codec = "-c:v libx264 -preset ultrafast -crf 16" }
 $info = New-Object System.Diagnostics.ProcessStartInfo
 $info.FileName = $Ffmpeg
 # The crop keeps width and height even, which yuv420p requires.
-$info.Arguments = "-y -loglevel error -f gdigrab -framerate $Fps -draw_mouse 1 -i desktop -vf `"crop=trunc(iw/2)*2:trunc(ih/2)*2`" -c:v libx264 -preset ultrafast -crf 16 -pix_fmt yuv420p `"$outPath`""
+$info.Arguments = "-y -loglevel error -f gdigrab -framerate $Fps -draw_mouse 1 -i desktop -vf `"crop=trunc(iw/2)*2:trunc(ih/2)*2`" $Codec -pix_fmt yuv420p `"$outPath`""
 $info.UseShellExecute = $false
 $info.RedirectStandardInput = $true
 
@@ -118,7 +121,7 @@ $ok = ($null -ne $stopAt) -and (Test-Path -LiteralPath $outPath) -and ((Get-Item
 Write-Host ""
 if (-not $ok) {
   Write-Host "ERROR: ffmpeg stopped early (exit code $($process.ExitCode)) and no usable video was written."
-  Write-Host "Check the ffmpeg message above. It needs a full build with gdigrab and libx264."
+  Write-Host "Check the ffmpeg message above. It needs a build with gdigrab and an H.264 encoder."
   Finish 3
 }
 [Console]::Beep(660, 150)

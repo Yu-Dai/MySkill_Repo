@@ -28,13 +28,13 @@ async function record({ flags }) {
   const out = path.resolve(need(flags, 'out', 'demo-raw.mp4'));
   if (process.platform !== 'win32') throw new Blocked('record 只能在 Windows 上執行。', '它靠 Windows 的螢幕擷取與 PowerShell。', '在其他系統請使用者用任何工具錄好螢幕，再直接執行 post --video=<錄影檔>。', '不要自己寫錄影程式。');
   const ffmpeg = core.findFfmpeg();
-  if (!ffmpeg || !ffmpeg.full) throw new Blocked('找不到可以錄螢幕的 ffmpeg。', '錄影需要完整版的 ffmpeg（含 gdigrab 與 libx264）；Playwright 自帶的精簡版不行。', '請使用者準備 ffmpeg.exe，放進 PATH，或設定環境變數 FFMPEG 指向它，再執行一次。', '不要改用別的方式錄影，也不要自己寫錄影程式。');
+  if (!ffmpeg || !ffmpeg.full) throw new Blocked('找不到可以錄螢幕的 ffmpeg。', '錄影靠 vendor/ffmpeg 裡隨附的 ffmpeg。', '確認這個 skill 的 vendor/ffmpeg 資料夾裡有 ffmpeg.exe.gz（沒有的話重新取得整個 skill）。', '不要改用別的方式錄影，也不要自己寫錄影程式。');
   fs.mkdirSync(path.dirname(out), { recursive: true });
   const log = eventsPathOf(out);
   if (fs.existsSync(log)) fs.unlinkSync(log);
   const script = path.join(__dirname, '..', 'record-screen.ps1');
   // detached 的子程序在 Windows 上會有自己的主控台視窗，這個指令可以馬上返回
-  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Out', out, '-Ffmpeg', ffmpeg.bin, '-Pause'], { detached: true, stdio: 'ignore', windowsHide: false });
+  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Out', out, '-Ffmpeg', ffmpeg.bin, '-Encoder', ffmpeg.h264, '-Pause'], { detached: true, stdio: 'ignore', windowsHide: false });
   child.on('error', () => {});
   child.unref();
   console.log(`已開啟錄影視窗，倒數 3 秒後開始錄整個主螢幕。\n影片會存到：${out}`);
@@ -72,7 +72,7 @@ async function videoInfo(file) {
       video.onerror = () => resolve(null);
       video.src = src;
     }), server.register(playable.file));
-    if (!info || !isFinite(info.duration)) throw new Blocked(`讀不了影片 ${file}。`, '這個瀏覽器不支援這個檔案的格式。', '擇一：安裝 ffmpeg 讓工具自動轉檔；或設定 DEMO_BROWSER=msedge 改用系統瀏覽器。', '不要跳過這支影片。');
+    if (!info || !isFinite(info.duration)) throw new Blocked(`讀不了影片 ${file}。`, '這個瀏覽器不支援這個檔案的格式。', '確認檔案是完整的影片（錄影有正常結束），而且是 mp4 或 webm。', '不要跳過這支影片。');
     return info;
   } finally { await browser.close(); await server.close(); }
 }

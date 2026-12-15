@@ -4,3 +4,5 @@ node_modules/
 *-sheet.png
 *.events.jsonl
 frames.png
+vendor/ffmpeg/ffmpeg.exe
+vendor/ffmpeg/*.part

@@ -145,36 +145,53 @@ function proxy(req, res, target) {
 
 // ---------- 瀏覽器與工具 ----------
 
-function playwright() {
-  try { return require('playwright'); } catch (err) {
-    throw new Blocked('找不到 playwright 套件。', '演出與擷取畫面都靠它操作瀏覽器。', '在這個 skill 的資料夾執行一次 npm install。公司電腦不能下載 Chromium 時不用下載，會自動改用系統的 Edge 或 Chrome。', '不要改用截圖工具手動拼。');
-  }
-}
+const VENDOR = path.join(__dirname, '..', '..', 'vendor');
 
-/** 先用 Playwright 自帶的 Chromium；沒有的話用系統的 Edge 或 Chrome。DEMO_BROWSER 可以指定。 */
-async function launchBrowser({ headless = true, preferSystem = false } = {}) {
+/** 用隨附的 playwright-core，不需要 npm install。 */
+function playwright() { return require(path.join(VENDOR, 'playwright-core')); }
+
+/**
+ * Windows 先用系統的 Edge（能直接播放 H.264 的錄影），其他系統先用 Playwright 的 Chromium。
+ * DEMO_BROWSER 可以指定 msedge、chrome，或瀏覽器執行檔的完整路徑。
+ */
+async function launchBrowser({ headless = true, preferSystem = process.platform === 'win32' } = {}) {
   const { chromium } = playwright();
   const args = ['--autoplay-policy=no-user-gesture-required', '--hide-scrollbars', '--force-device-scale-factor=1', '--disable-features=Translate,TranslateUI'];
   const forced = process.env.DEMO_BROWSER;
   const order = forced ? [forced] : (preferSystem ? ['msedge', 'chrome', ''] : ['', 'msedge', 'chrome']);
   const errors = [];
   for (const channel of order) {
-    try { return await chromium.launch({ headless, args, ...(channel && channel !== 'chromium' ? { channel } : {}) }); } catch (err) { errors.push(`${channel || 'chromium'}: ${String(err.message).split('\n')[0]}`); }
+    try { return await chromium.launch({ headless, args, ...(/[\\/]/.test(channel) ? { executablePath: channel } : (channel && channel !== 'chromium' ? { channel } : {})) }); } catch (err) { errors.push(`${channel || 'chromium'}: ${String(err.message).split('\n')[0]}`); }
   }
-  throw new Blocked(`開不了瀏覽器：\n  ${errors.join('\n  ')}`, '需要一個 Chromium 系的瀏覽器來演出。', '擇一：執行 npx playwright install chromium；或確認電腦有 Edge／Chrome，並設定環境變數 DEMO_BROWSER=msedge。', '不要改用別種方式錄影。');
+  throw new Blocked(`開不了瀏覽器：\n  ${errors.join('\n  ')}`, '需要一個 Chromium 系的瀏覽器來演出。', '確認電腦有 Edge 或 Chrome。裝在特別的位置時，把環境變數 DEMO_BROWSER 設成瀏覽器執行檔的完整路徑。', '不要改用別種方式錄影。');
+}
+
+/** Windows：把隨附的 ffmpeg.exe.gz 解壓縮成 ffmpeg.exe（只有第一次）。回傳路徑，沒有就回傳 null。 */
+function bundledFfmpeg() {
+  if (process.platform !== 'win32') return null;
+  const exe = path.join(VENDOR, 'ffmpeg', 'ffmpeg.exe');
+  const packed = exe + '.gz';
+  if (fs.existsSync(exe)) return exe;
+  if (!fs.existsSync(packed)) return null;
+  console.error('[demo-video] 第一次使用：解壓縮隨附的 ffmpeg（約 10 秒）…');
+  const part = exe + '.part';
+  fs.writeFileSync(part, require('zlib').gunzipSync(fs.readFileSync(packed)));
+  fs.renameSync(part, exe);
+  return exe;
 }
 
 /**
- * 找 ffmpeg：FFMPEG 環境變數 → PATH → Playwright 自帶的。
- * full 表示能輸出 H.264 的 mp4；Playwright 自帶的精簡版只能輸出 webm。
+ * 找 ffmpeg：FFMPEG 環境變數 → 隨附的（Windows）→ PATH → Playwright 自帶的。
+ * h264 是可用的 H.264 編碼器（libx264 或 libopenh264）；沒有時 full 為 false，只能輸出 webm。
  */
 function findFfmpeg() {
   const inspect = (bin) => {
-    const probe = spawnSync(bin, ['-hide_banner', '-encoders'], { encoding: 'utf8', timeout: 15000 });
+    const probe = spawnSync(bin, ['-hide_banner', '-encoders'], { encoding: 'utf8', timeout: 30000 });
     if (probe.status !== 0) return null;
-    return { bin, full: /libx264/.test(probe.stdout), vp8: /libvpx /.test(probe.stdout) ? 'libvpx' : 'vp8' };
+    const h264 = / libx264 /.test(probe.stdout) ? 'libx264' : (/ libopenh264 /.test(probe.stdout) ? 'libopenh264' : null);
+    return { bin, h264, full: !!h264, vp8: /libvpx /.test(probe.stdout) ? 'libvpx' : 'vp8' };
   };
-  for (const bin of [process.env.FFMPEG, 'ffmpeg'].filter(Boolean)) { const found = inspect(bin); if (found) return found; }
+  for (const bin of [process.env.FFMPEG, bundledFfmpeg(), 'ffmpeg'].filter(Boolean)) { const found = inspect(bin); if (found) return found; }
   const home = os.homedir();
   const roots = [process.env.PLAYWRIGHT_BROWSERS_PATH, path.join(home, '.cache', 'ms-playwright'), path.join(home, 'AppData', 'Local', 'ms-playwright'), path.join(home, 'Library', 'Caches', 'ms-playwright')].filter(Boolean);
   for (const root of roots) {
@@ -191,12 +208,14 @@ function findFfmpeg() {
 /** Playwright 自帶的 Chromium 不能播 H.264。有完整的 ffmpeg 就先轉成 webm；沒有就原檔交給系統瀏覽器。 */
 function playableVideo(file, tmp) {
   if (path.extname(file).toLowerCase() === '.webm') return { file, needsSystemBrowser: false };
+  // Windows 的 Edge 能直接播 H.264，不用花時間轉檔
+  if (process.platform === 'win32' && !process.env.DEMO_BROWSER) return { file, needsSystemBrowser: true };
   const ffmpeg = findFfmpeg();
   if (!ffmpeg || !ffmpeg.full) return { file, needsSystemBrowser: true };
   const out = path.join(tmp, path.basename(file).replace(/\.[^.]+$/, '') + '.webm');
   if (!fs.existsSync(out)) {
     console.error(`[demo-video] 轉檔讓瀏覽器能播放：${path.basename(file)}`);
-    const run = spawnSync(ffmpeg.bin, ['-y', '-loglevel', 'error', '-i', file, '-an', '-c:v', 'libvpx', '-crf', '8', '-b:v', '8M', '-deadline', 'realtime', '-cpu-used', '4', out], { encoding: 'utf8' });
+    const run = spawnSync(ffmpeg.bin, ['-y', '-loglevel', 'error', '-i', file, '-an', '-c:v', ffmpeg.vp8, '-crf', '8', '-b:v', '8M', '-deadline', 'realtime', '-cpu-used', '4', out], { encoding: 'utf8' });
     if (run.status !== 0) throw new Blocked(`影片轉檔失敗：${(run.stderr || '').trim().split('\n').pop()}`, '錄影檔要先轉成瀏覽器能播的格式。', '確認檔案是完整的影片。', '不要把副檔名直接改成 .webm。');
   }
   return { file: out, needsSystemBrowser: false };
@@ -488,14 +507,14 @@ async function startCapture(ctx) {
 async function encode(frames, outFile, maxSeconds) {
   if (frames.length < 2) throw new Blocked('沒有擷取到畫面。', '瀏覽器沒有送出任何一格。', '重跑一次；仍然失敗時設定 DEMO_BROWSER=msedge 換瀏覽器。', '不要交出空的影片。');
   const ffmpeg = findFfmpeg();
-  if (!ffmpeg) throw new Blocked('找不到 ffmpeg。', '要靠它把一格一格的畫面合成影片。', '擇一：安裝 ffmpeg 並放進 PATH（或用 FFMPEG 環境變數指定路徑）；或執行 npx playwright install ffmpeg 使用 Playwright 自帶的（只能輸出 .webm）。', '不要交出一堆圖片當成果。');
+  if (!ffmpeg) throw new Blocked('找不到 ffmpeg。', '要靠它把一格一格的畫面合成影片。', 'Windows 會用 vendor/ffmpeg 裡隨附的版本，確認那個資料夾還在。其他系統請安裝 ffmpeg 並放進 PATH，或用 FFMPEG 環境變數指定路徑。', '不要交出一堆圖片當成果。');
   const total = frames[frames.length - 1].t;
   const speed = maxSeconds && total > maxSeconds ? total / maxSeconds : 1;
   let target = outFile;
   if (!ffmpeg.full && path.extname(target).toLowerCase() !== '.webm') target = target.replace(/\.[^.]+$/, '') + '.webm';
   const codec = path.extname(target).toLowerCase() === '.webm'
     ? ['-c:v', ffmpeg.vp8, '-qmin', '0', '-qmax', '34', '-crf', '8', '-b:v', '8M', '-deadline', 'good', '-cpu-used', '4']
-    : ['-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
+    : [...h264Args(ffmpeg.h264, 'final'), '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const child = spawn(ffmpeg.bin, ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'mjpeg', '-i', 'pipe:0', '-an', ...codec, target], { stdio: ['pipe', 'inherit', 'pipe'] });
   let stderr = '';
@@ -541,4 +560,10 @@ async function contactSheet(ctx, frames, marks, outFile, speed = 1) {
   return outFile;
 }
 
-module.exports = { Blocked, STAGE, loadStoryboard, startServer, launchBrowser, findFfmpeg, playableVideo, openStage, listElements, formatElements, perform, encode, contactSheet };
+/** H.264 的編碼參數。final：成品，重畫質；live：即時錄螢幕，重速度。 */
+function h264Args(encoder, purpose) {
+  if (encoder === 'libx264') return purpose === 'live' ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '16'] : ['-c:v', 'libx264', '-preset', 'medium', '-crf', '18'];
+  return ['-c:v', 'libopenh264', '-b:v', purpose === 'live' ? '16M' : '12M', '-g', '60', '-allow_skip_frames', '0'];
+}
+
+module.exports = { Blocked, h264Args, STAGE, loadStoryboard, startServer, launchBrowser, findFfmpeg, playableVideo, openStage, listElements, formatElements, perform, encode, contactSheet };

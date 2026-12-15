@@ -91,16 +91,21 @@ node scripts/demo.js render draft.json --out=demo.mp4
 
 ## 環境
 
-- Windows、Node.js 18 以上。第一次使用在這個資料夾執行 `npm install`。
-- **ffmpeg（必要）**：完整版的 `ffmpeg.exe`，放進 PATH，或用環境變數 `FFMPEG` 指向它。錄螢幕和輸出 mp4 都靠它。
-- 瀏覽器：優先用 Playwright 的 Chromium（`npx playwright install chromium`）；沒有時自動改用系統的 Edge 或 Chrome，也可以設定 `DEMO_BROWSER=msedge`。
+**不用安裝任何東西**，也不要執行 `npm install`。需要的元件都在 `vendor/` 裡：
+
+- ffmpeg：隨附 Windows 版，第一次使用時自動解壓縮（約 10 秒）。
+- 瀏覽器：用電腦上原本就有的 Edge 或 Chrome。
+
+電腦上只需要有 Windows 與 Node.js 20 以上。
+
 - 確認環境可用：`node tests/selftest.js`（不含錄影那一步）。
 - 使用者已經有錄好的影片時，跳過第 2 步，從第 3 步開始；沒有滑鼠紀錄就不會自動推近，要照 `references/storyboard.md` 自己加 `zoom`。
+- 隨附元件的版本與授權見 `vendor/README.md`。
 
 ## 目前的狀態
 
 | 項目 | 狀態 |
 | --- | --- |
-| `post`、`frames`、`check`、`render`、總覽圖 | 已在 Linux 用合成的錄影與滑鼠紀錄實測 |
+| `post`、`frames`、`check`、`render`、總覽圖 | 已在 Linux 用合成的錄影與滑鼠紀錄實測（含隨附 ffmpeg 同版本的 Linux 建置） |
 | `record`（`scripts/record-screen.ps1`） | 語法已檢查，**尚未在 Windows 上實際錄過** |
-| 在 Windows 上執行整個流程 | **尚未實測** |
+| 在 Windows 上執行整個流程（隨附的 ffmpeg.exe、系統 Edge） | **尚未實測** |

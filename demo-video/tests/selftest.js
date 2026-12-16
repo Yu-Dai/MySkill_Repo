@@ -41,6 +41,11 @@ const jsonl = (file, rows) => fs.writeFileSync(file, rows.map((row) => JSON.stri
   step = run('post', `--video=${footage}`, `--out=${draft}`);
   record('post：錄影還沒結束時擋下', !step.ok && step.text.includes('錄影還沒結束') && !fs.existsSync(draft), step.text.includes('錄影還沒結束') ? '' : step.text);
 
+  // 錄影程式被強制關掉：沒有 end，紀錄裡的 pid 也已經不存在
+  jsonl(events, [{ ...meta, pid: 99999999 }, { type: 'down', t: 5.0, x: 600, y: 400 }]);
+  step = run('post', `--video=${footage}`, `--out=${draft}`);
+  record('post：錄影被中斷時擋下並說明怎麼重錄', !step.ok && step.text.includes('錄影被中斷') && step.text.includes('record.cmd'), step.text.includes('錄影被中斷') ? '' : step.text);
+
   // 錄完：紀錄的時鐘比影片早 1 秒開始（end 比影片長度多 1），螢幕是 2560x1440、影片是 1920x1080
   const duration = Number((/，([\d.]+) 秒；/.exec(run('post', `--video=${footage}`, '--events=' + writeEmpty(), `--out=${path.join(out, 'probe.json')}`).text) || [])[1]);
   jsonl(events, [meta, { type: 'down', t: 5.0, x: 640, y: 480 }, { type: 'mark', t: 9.0 }, { type: 'down', t: 12.0, x: 1920, y: 960 }, { type: 'end', t: duration + 1 }]);

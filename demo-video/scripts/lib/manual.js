@@ -10,7 +10,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const core = require('./core');
 const { Blocked } = core;
 
@@ -23,23 +23,88 @@ function need(flags, name, example) {
 
 // ---------- record：啟動螢幕錄影 ----------
 
-/** 另開一個視窗執行 record-screen.ps1，馬上返回；錄影由使用者按快捷鍵結束。 */
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const statusPathOf = (video) => video.replace(/\.[^.\\/]+$/, '') + '.record.log';
+const MANUAL_START = '請使用者自己啟動錄影：在檔案總管打開這個 skill 的 scripts 資料夾，雙擊 record.cmd（影片會存成 skill 資料夾裡的 demo-raw.mp4）。';
+
+/** 讀錄影程式寫的狀態檔：pid、目前階段、錯誤訊息。 */
+function readStatus(file) {
+  const status = { state: null };
+  if (!fs.existsSync(file)) return status;
+  for (const line of fs.readFileSync(file, 'utf8').replace(/^﻿/, '').split(/\r?\n/)) {
+    const at = line.indexOf('=');
+    if (at > 0) status[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  }
+  return status;
+}
+function alive(pid) { try { process.kill(Number(pid), 0); return true; } catch (err) { return err.code === 'EPERM'; } }
+const tail = (file, lines = 12) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).slice(-lines).join('\n    ') : '');
+
+/** 錄影沒有啟動時，查出這台電腦對 PowerShell 的限制，讓人知道是不是被公司政策擋下。 */
+function powershellDiagnosis() {
+  const probe = spawnSync('powershell.exe', ['-NoProfile', '-Command', '"language=" + $ExecutionContext.SessionState.LanguageMode; Get-ExecutionPolicy -List | ForEach-Object { "policy " + $_.Scope + "=" + $_.ExecutionPolicy }'], { encoding: 'utf8', timeout: 20000 });
+  if (probe.error) return `執行不了 powershell.exe：${probe.error.message}`;
+  return (probe.stdout || '').trim().split(/\r?\n/).join('\n    ') + (probe.stderr ? '\n    ' + probe.stderr.trim().split(/\r?\n/).slice(0, 3).join('\n    ') : '');
+}
+
+/**
+ * 啟動 record-screen.ps1 錄整個螢幕。
+ * 預設另開一個視窗、確認真的開始錄了才返回；--foreground 則在目前的視窗執行並等到錄完。
+ */
 async function record({ flags }) {
   const out = path.resolve(need(flags, 'out', 'demo-raw.mp4'));
   if (process.platform !== 'win32') throw new Blocked('record 只能在 Windows 上執行。', '它靠 Windows 的螢幕擷取與 PowerShell。', '在其他系統請使用者用任何工具錄好螢幕，再直接執行 post --video=<錄影檔>。', '不要自己寫錄影程式。');
   const ffmpeg = core.findFfmpeg();
   if (!ffmpeg || !ffmpeg.full) throw new Blocked('找不到可以錄螢幕的 ffmpeg。', '錄影靠 vendor/ffmpeg 裡隨附的 ffmpeg。', '確認這個 skill 的 vendor/ffmpeg 資料夾裡有 ffmpeg.exe.gz（沒有的話重新取得整個 skill）。', '不要改用別的方式錄影，也不要自己寫錄影程式。');
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  const log = eventsPathOf(out);
-  if (fs.existsSync(log)) fs.unlinkSync(log);
+  const status = statusPathOf(out);
+  for (const old of [out, eventsPathOf(out), status]) if (fs.existsSync(old)) fs.unlinkSync(old); // 舊的檔案留著會讓人誤以為這次有錄到
   const script = path.join(__dirname, '..', 'record-screen.ps1');
-  // detached 的子程序在 Windows 上會有自己的主控台視窗，這個指令可以馬上返回
-  const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Out', out, '-Ffmpeg', ffmpeg.bin, '-Encoder', ffmpeg.h264, '-Pause'], { detached: true, stdio: 'ignore', windowsHide: false });
-  child.on('error', () => {});
+  const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Out', out, '-Ffmpeg', ffmpeg.bin, '-Encoder', ffmpeg.h264, '-Status', status];
+  const next = `node scripts/demo.js post --video="${out}" --out=draft.json`;
+
+  if (flags.foreground) {
+    console.log('倒數 3 秒後開始錄整個主螢幕。Ctrl+Alt+F9 換場，Ctrl+Alt+F10 結束。');
+    const done = spawnSync('powershell.exe', [...args, '-Pause'], { stdio: 'inherit' });
+    const final = readStatus(status);
+    if (done.error || final.state !== 'done') throw startFailure(final, status, out, done.error && done.error.message);
+    console.log(`錄好了：${out}\n下一步（請回到 AI 助理那邊說「錄好了」，或自己執行）：${next}`);
+    return;
+  }
+
+  // detached 的子程序在 Windows 上會有自己的主控台視窗
+  let spawnError = null, exited = null;
+  const child = spawn('powershell.exe', [...args, '-Pause'], { detached: true, stdio: 'ignore', windowsHide: false });
+  child.on('error', (err) => { spawnError = err.message; });
+  child.on('exit', (code) => { exited = code; });
+  // 等它走完倒數、ffmpeg 真的開始錄；任何一步失敗都會在這段時間內看得出來
+  let current = { state: null };
+  for (let waited = 0; waited < 25000; waited += 250) {
+    await sleep(250);
+    current = readStatus(status);
+    if (spawnError || exited != null || current.state === 'recording' || current.state === 'error') break;
+    if (!current.state && waited >= 8000) break; // 八秒了連第一行都沒寫，腳本根本沒有跑起來
+  }
   child.unref();
-  console.log(`已開啟錄影視窗，倒數 3 秒後開始錄整個主螢幕。\n影片會存到：${out}`);
-  console.log('請把下面這段話轉告使用者，然後等使用者說「錄好了」，不要自己繼續：\n  - 照想展示的順序操作一遍，慢一點、每個重點停一下\n  - 每換一個重點按 Ctrl+Alt+F9（會嗶一聲，之後變成一個場景）\n  - 全部做完按 Ctrl+Alt+F10 結束');
-  console.log(`使用者說錄好之後的下一步：node scripts/demo.js post --video="${out}" --out=draft.json`);
+  if (current.state !== 'recording') throw startFailure(current, status, out, spawnError, exited);
+  console.log(`錄影已經開始（已確認錄影程式在執行），正在錄整個主螢幕。\n影片會存到：${out}`);
+  console.log('請把下面這段話轉告使用者，然後等使用者說「錄好了」，不要自己繼續：\n  - 剛剛聽到一聲長嗶就是開始錄了；錄影視窗會自己縮到工作列\n  - 照想展示的順序操作一遍，慢一點、每個重點停一下\n  - 每換一個重點按 Ctrl+Alt+F9（會嗶一聲，之後變成一個場景）\n  - 全部做完按 Ctrl+Alt+F10 結束');
+  console.log(`使用者說錄好之後的下一步：${next}`);
+}
+
+/** 把「錄影沒有開始」的原因整理成擋下訊息。 */
+function startFailure(status, statusFile, out, spawnError, exitCode) {
+  const ffLog = path.join(path.dirname(out), 'demo-video-ffmpeg.log');
+  let what, why;
+  if (spawnError) { what = `啟動不了 PowerShell：${spawnError}`; why = '錄影程式是一支 PowerShell 腳本。'; }
+  else if (status.state === 'error') {
+    what = `錄影程式回報錯誤：${status.error || '（沒有訊息）'}${status.at ? `（${status.at}）` : ''}${tail(ffLog) ? `\n  ffmpeg 的訊息：\n    ${tail(ffLog)}` : ''}`;
+    why = status.language && status.language !== 'FullLanguage' ? `這台電腦的 PowerShell 是受限模式（${status.language}），不允許腳本呼叫系統函式，通常是公司的安全政策。` : '錄影程式有跑起來，但在開始錄之前就失敗了。';
+  } else if (!status.state) {
+    what = `錄影程式沒有跑起來${exitCode != null ? `（PowerShell 一啟動就結束，結束代碼 ${exitCode}）` : '（八秒內沒有任何回應）'}。\n  這台電腦的 PowerShell 設定：\n    ${powershellDiagnosis()}`;
+    why = '腳本連第一行都沒有執行到。常見原因：公司政策禁止執行腳本、防毒軟體擋下，或啟動它的工具不允許開新視窗。';
+  } else { what = `錄影程式停在「${status.state}」階段，沒有開始錄${exitCode != null ? `（已結束，代碼 ${exitCode}）` : ''}。`; why = '可能是視窗被關掉，或啟動它的工具在指令結束時把它一起關了。'; }
+  return new Blocked(what, why, `把上面「哪裡沒過」的內容原文回報給使用者。然後${MANUAL_START}使用者錄完後執行 post。`, '不要回報「錄影已開始」；不要自己寫錄影程式或改 scripts 裡的檔案。');
 }
 
 const eventsPathOf = (video) => video.replace(/\.[^.\\/]+$/, '') + '.events.jsonl';
@@ -53,7 +118,10 @@ function readEvents(file) {
   });
   const meta = rows.find((row) => row.type === 'meta') || {};
   const end = rows.find((row) => row.type === 'end');
-  if (meta.tool === 'record-screen' && !end) throw new Blocked('錄影還沒結束。', '滑鼠紀錄裡還沒有結束的記號，影片檔這時候是不完整的。', '請使用者按 Ctrl+Alt+F10 結束錄影，等使用者說錄好了再執行一次。', '不要拿還在錄的檔案往下做。');
+  if (meta.tool === 'record-screen' && !end) {
+    if (meta.pid && !alive(meta.pid)) throw new Blocked('錄影被中斷了：錄影程式已經不在，但沒有留下結束的記號。', '錄影程式是被強制關掉的（視窗被關掉，或啟動它的工具在指令結束時把它一起關了），這種情況影片檔是壞的。', `重新錄一次。${MANUAL_START}`, '不要拿這個不完整的檔案往下做。');
+    throw new Blocked('錄影還沒結束。', '滑鼠紀錄裡還沒有結束的記號，影片檔這時候是不完整的。', '請使用者按 Ctrl+Alt+F10 結束錄影，等使用者說錄好了再執行一次。', '不要拿還在錄的檔案往下做。');
+  }
   return { meta, end: end ? end.t : null, clicks: rows.filter((row) => row.type === 'down'), marks: rows.filter((row) => row.type === 'mark').map((row) => row.t) };
 }
 
@@ -102,7 +170,7 @@ const round = (n) => Math.round(n * 100) / 100;
 async function post({ flags }) {
   const video = path.resolve(need(flags, 'video', '錄影.mp4'));
   const out = path.resolve(need(flags, 'out', 'draft.json'));
-  if (!fs.existsSync(video)) throw new Blocked(`找不到影片 ${video}。`, '後製要有錄影檔。', '確認路徑；如果剛啟動錄影，先等使用者說錄好了。', '不要用別的影片代替。');
+  if (!fs.existsSync(video)) throw new Blocked(`找不到影片 ${video}。`, '後製要有錄影檔。', `確認路徑。如果剛才執行過 record 而且它說錄影已經開始，卻沒有這個檔案，表示錄影程式被關掉了：${MANUAL_START}`, '不要用別的影片代替。');
   if (fs.existsSync(eventsPathOf(video)) && !(flags.events && flags.events !== true)) readEvents(eventsPathOf(video)); // 還在錄就先擋下，不去讀寫到一半的影片
   const info = await videoInfo(video);
   let clicks = [], marks = [];

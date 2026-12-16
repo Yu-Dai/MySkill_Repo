@@ -6,3 +6,6 @@ node_modules/
 frames.png
 vendor/ffmpeg/ffmpeg.exe
 vendor/ffmpeg/*.part
+*.record.log
+demo-video-ffmpeg.log
+draft.json

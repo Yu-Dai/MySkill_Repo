@@ -24,7 +24,12 @@ description: 把螢幕錄影做成有商業影片質感的展示短片（漸層�
 node scripts/demo.js record --out=demo-raw.mp4
 ```
 
-這個指令會另開一個視窗並馬上結束。把它印出來的操作說明轉告使用者（Ctrl+Alt+F9 換場、Ctrl+Alt+F10 結束），然後**停下來等使用者說「錄好了」**。
+這個指令會另開一個錄影視窗，**確認真的開始錄了才會返回**（大約 6 秒）。
+
+- 印出「錄影已經開始」：把它印的操作說明轉告使用者（Ctrl+Alt+F9 換場、Ctrl+Alt+F10 結束），然後**停下來等使用者說「錄好了」**。
+- 被擋下：錄影**沒有**開始。把訊息裡「哪裡沒過」的內容原文回報給使用者，再請使用者到 `scripts` 資料夾雙擊 `record.cmd` 自己啟動（影片一樣存成 `demo-raw.mp4`），錄完跟你說。
+
+不要在沒看到「錄影已經開始」的情況下告訴使用者已經在錄了。
 
 ### 3. 產生草稿
 
@@ -80,6 +85,8 @@ node scripts/demo.js render draft.json --out=demo.mp4
 
 ## 被擋下時
 
+錄影相關的紀錄都在錄影檔旁邊：`demo-raw.record.log`（錄影程式走到哪一步、錯誤訊息）與 `demo-video-ffmpeg.log`（ffmpeg 的訊息）。
+
 訊息固定四段：哪裡沒過、為什麼、下一步、禁止的捷徑。照「下一步」做。同一步連續三次修不好就停下來，把訊息原文回報給使用者。
 
 ## 不要做的事
@@ -107,5 +114,5 @@ node scripts/demo.js render draft.json --out=demo.mp4
 | 項目 | 狀態 |
 | --- | --- |
 | `post`、`frames`、`check`、`render`、總覽圖 | 已在 Linux 用合成的錄影與滑鼠紀錄實測（含隨附 ffmpeg 同版本的 Linux 建置） |
-| `record`（`scripts/record-screen.ps1`） | 語法已檢查，**尚未在 Windows 上實際錄過** |
+| `record`（`scripts/record-screen.ps1`、`scripts/record.cmd`） | 語法與失敗時的回報已檢查，**尚未在 Windows 上實際錄過** |
 | 在 Windows 上執行整個流程（隨附的 ffmpeg.exe、系統 Edge） | **尚未實測** |

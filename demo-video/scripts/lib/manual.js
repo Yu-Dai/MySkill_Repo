@@ -67,6 +67,7 @@ function powershellDiagnosis() {
  * 預設另開一個視窗、確認真的開始錄了才返回；--foreground 則在目前的視窗執行並等到錄完。
  */
 async function record({ flags }) {
+  if (flags.out == null && process.env.DEMO_VIDEO_OUT) flags.out = process.env.DEMO_VIDEO_OUT; // record.cmd 被 record 開起來時，路徑從這裡傳
   const out = path.resolve(need(flags, 'out', 'demo-raw.mp4'));
   if (process.platform !== 'win32') throw new Blocked('record 只能在 Windows 上執行。', '它靠 Windows 的螢幕擷取與 PowerShell。', '在其他系統請使用者用任何工具錄好螢幕，再直接執行 post --video=<錄影檔>。', '不要自己寫錄影程式。');
   const ffmpeg = core.findFfmpeg();
@@ -88,26 +89,26 @@ async function record({ flags }) {
     return;
   }
 
-  // 不開主控台視窗：倒數和完成提示由腳本自己畫在螢幕上，輸出全部收進紀錄檔，失敗時才看得到原因
+  // 和使用者雙擊 record.cmd 走同一條路：用 start 開一個新的主控台視窗，在裡面以前景模式錄影。
+  // （直接把 PowerShell 當成背景程序啟動，在實測的電腦上會一啟動就結束。）
   let spawnError = null, exited = null;
-  const sink = fs.openSync(output, 'w');
-  const child = spawn('powershell.exe', [...args, '-Notify'], { detached: true, stdio: ['ignore', sink, sink], windowsHide: true });
-  fs.closeSync(sink);
+  // 在 scripts 資料夾裡執行，指令列就不用帶任何路徑（避開空白與中文路徑的引號問題）
+  const child = spawn('cmd.exe', ['/d', '/s', '/c', '"start "demo-video" cmd /c record.cmd"'], { cwd: path.join(__dirname, '..'), stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true, env: { ...process.env, DEMO_VIDEO_OUT: out } });
   child.on('error', (err) => { spawnError = err.message; });
-  child.on('exit', (code) => { exited = code; });
+  child.on('exit', (code) => { if (code !== 0) exited = code; }); // start 本身馬上結束是正常的
   // 等它走完倒數、ffmpeg 真的開始錄；任何一步失敗都會在這段時間內看得出來
   let current = { state: null };
   for (let waited = 0; waited < 25000; waited += 250) {
     await sleep(250);
     current = readStatus(status);
     if (spawnError || exited != null || current.state === 'recording' || current.state === 'error') break;
-    if (!current.state && waited >= 8000) break; // 八秒了連第一行都沒寫，腳本根本沒有跑起來
+    if (!current.state && waited >= 12000) break; // 這麼久了連第一行都沒寫，腳本根本沒有跑起來
   }
   child.unref();
   if (current.state !== 'recording') throw startFailure(current, status, out, spawnError, exited);
   console.log(`錄影已經開始（已確認錄影程式在執行），正在錄整個主螢幕。\n影片會存到：${out}`);
   if (exited != null) console.log('注意：錄影程式剛剛已經結束了，請問使用者是不是已經按了結束。');
-  console.log('請把下面這段話轉告使用者，然後等使用者說「錄好了」，不要自己繼續：\n  - 螢幕中間倒數 3、2、1 之後聽到一聲長嗶，就是開始錄了\n  - 照想展示的順序操作一遍，慢一點、每個重點停一下\n  - 每換一個重點按 Ctrl+Alt+F9（會嗶一聲，之後變成一個場景）\n  - 全部做完按 Ctrl+Alt+F10 結束，會跳出「錄影完成」的訊息');
+  console.log('請把下面這段話轉告使用者，然後等使用者說「錄好了」，不要自己繼續：\n  - 會跳出一個錄影視窗，倒數 3、2、1 之後聽到一聲長嗶就是開始錄了，視窗會自己縮到工作列\n  - 照想展示的順序操作一遍，慢一點、每個重點停一下\n  - 每換一個重點按 Ctrl+Alt+F9（會嗶一聲，之後變成一個場景）\n  - 全部做完按 Ctrl+Alt+F10 結束，錄影視窗會再跳出來顯示完成');
   console.log(`使用者說錄好之後的下一步：${next}`);
 }
 
@@ -122,7 +123,7 @@ function startFailure(status, statusFile, out, spawnError, exitCode) {
     what = `錄影程式回報錯誤：${status.error || '（沒有訊息）'}${status.at ? `（${status.at}）` : ''}${tail(ffLog) ? `\n  ffmpeg 的訊息：\n    ${tail(ffLog)}` : ''}${output}`;
     why = status.language && status.language !== 'FullLanguage' ? `這台電腦的 PowerShell 是受限模式（${status.language}），不允許腳本呼叫系統函式，通常是公司的安全政策。` : '錄影程式有跑起來，但在開始錄之前就失敗了。';
   } else if (!status.state) {
-    what = `錄影程式沒有跑起來${exitCode != null ? `（PowerShell 一啟動就結束，結束代碼 ${exitCode}）` : '（八秒內沒有任何回應）'}。${output}\n  這台電腦的 PowerShell 設定：\n    ${powershellDiagnosis()}`;
+    what = `錄影程式沒有跑起來${exitCode != null ? `（PowerShell 一啟動就結束，結束代碼 ${exitCode}）` : '（十二秒內沒有任何回應）'}。${output}\n  這台電腦的 PowerShell 設定：\n    ${powershellDiagnosis()}`;
     why = /malicious|惡意|antivirus|防毒/i.test(said) ? '防毒軟體把錄影腳本判定為可疑而擋下了（它會讀取滑鼠與快捷鍵的狀態）。' : '腳本連第一行都沒有執行到。常見原因：腳本有語法錯誤、公司政策禁止執行腳本，或防毒軟體擋下。上面 PowerShell 印出的訊息會說明是哪一種。';
   } else { what = `錄影程式停在「${status.state}」階段，沒有開始錄${exitCode != null ? `（已結束，代碼 ${exitCode}）` : ''}。${output}`; why = '可能是視窗被關掉，或啟動它的工具在指令結束時把它一起關了。'; }
   const OTHER = '請使用者用電腦上現有的工具錄螢幕（例如 Windows 內建的 Win+Alt+R），把錄好的 mp4 路徑告訴你，再執行 post --video=<那個檔案> --out=draft.json。';

@@ -9,3 +9,4 @@ vendor/ffmpeg/*.part
 *.record.log
 demo-video-ffmpeg.log
 draft.json
+*.record.out.log

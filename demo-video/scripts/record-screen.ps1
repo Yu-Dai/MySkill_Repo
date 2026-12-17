@@ -19,13 +19,31 @@ param(
   [string]$Encoder = "libopenh264",
   [int]$Countdown = 3,
   [string]$Status = "",
-  [switch]$Pause
+  [switch]$Pause,
+  [switch]$Notify
 )
 
 $ErrorActionPreference = "Stop"
 
 function Report([string]$line) {
   if ($Status -ne "") { try { Add-Content -LiteralPath $Status -Value $line -Encoding UTF8 } catch { } }
+}
+# On-screen feedback for the case where this script runs without a visible window.
+# Everything here is optional: if Windows Forms is unavailable, recording still works.
+# No [System.Windows.Forms...] or [System.Drawing...] type literals are used, so the
+# script still compiles where those assemblies cannot be loaded.
+$forms = $false
+try { Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $forms = $true } catch { }
+function Text([int[]]$codes) { return -join ($codes | ForEach-Object { [char]$_ }) }
+function Show-Message([string]$text) {
+  if (-not ($Notify -and $forms)) { return }
+  try {
+    $owner = New-Object System.Windows.Forms.Form
+    $owner.TopMost = $true
+    $box = "System.Windows.Forms.MessageBox" -as [type]
+    $box::Show($owner, $text, "demo-video") | Out-Null
+    $owner.Dispose()
+  } catch { }
 }
 function Finish([int]$code) {
   if ($Pause) { Read-Host "Press Enter to close this window" | Out-Null }
@@ -77,10 +95,29 @@ try {
   Write-Host "  Ctrl+Alt+F10  stop recording"
   Write-Host ""
   Report "state=countdown"
-  for ($i = $Countdown; $i -gt 0; $i--) { Write-Host "  Recording starts in $i ..."; [Console]::Beep(700, 120); Start-Sleep -Milliseconds 880 }
+  $banner = $null; $digit = $null
+  if ($forms -and $Countdown -gt 0) {
+    try {
+      $banner = New-Object System.Windows.Forms.Form
+      $banner.FormBorderStyle = "None"; $banner.StartPosition = "CenterScreen"; $banner.TopMost = $true; $banner.ShowInTaskbar = $false
+      $banner.Width = 420; $banner.Height = 300; $banner.BackColor = "MidnightBlue"; $banner.Opacity = 0.9
+      $digit = New-Object System.Windows.Forms.Label
+      $digit.Dock = "Fill"; $digit.TextAlign = "MiddleCenter"; $digit.ForeColor = "White"
+      $digit.Font = New-Object System.Drawing.Font("Segoe UI", 110)
+      $banner.Controls.Add($digit); $banner.Show()
+    } catch { $banner = $null }
+  }
+  for ($i = $Countdown; $i -gt 0; $i--) {
+    Write-Host "  Recording starts in $i ..."
+    if ($null -ne $banner) { try { $digit.Text = "$i"; $banner.Refresh() } catch { } }
+    try { [Console]::Beep(700, 120) } catch { }
+    Start-Sleep -Milliseconds 880
+  }
+  if ($null -ne $banner) { try { $banner.Close(); $banner.Dispose() } catch { } }
 
   # Keep this window out of the recording (no effect in some terminals; harmless).
-  $console = [DemoVideo.Native]::GetConsoleWindow()
+  # With -Notify the console is hidden on purpose, so leave it alone.
+  if (-not $Notify) { $console = [DemoVideo.Native]::GetConsoleWindow() }
   if ($console -ne [IntPtr]::Zero) { [DemoVideo.Native]::ShowWindow($console, 6) | Out-Null }
   Start-Sleep -Milliseconds 400
 
@@ -107,7 +144,7 @@ try {
   $log.AutoFlush = $true
   $log.WriteLine("{`"type`":`"meta`",`"tool`":`"record-screen`",`"pid`":$PID,`"width`":$width,`"height`":$height}")
   Report "state=recording"
-  [Console]::Beep(1000, 200)
+  try { [Console]::Beep(1000, 200) } catch { }
 
   function Now() { return $clock.Elapsed.TotalSeconds.ToString("0.000", $inv) }
 
@@ -124,7 +161,7 @@ try {
       $wasDown = $down
       $hot = (Test-Key $VK_CONTROL) -and (Test-Key $VK_MENU)
       $mark = $hot -and (Test-Key $VK_F9)
-      if ($mark -and -not $wasMark) { $log.WriteLine("{`"type`":`"mark`",`"t`":$(Now)}"); $marks++; [Console]::Beep(880, 80) }
+      if ($mark -and -not $wasMark) { $log.WriteLine("{`"type`":`"mark`",`"t`":$(Now)}"); $marks++; try { [Console]::Beep(880, 80) } catch { } }
       $wasMark = $mark
       if ($hot -and (Test-Key $VK_F10)) { $stopAt = Now; break }
       Start-Sleep -Milliseconds 15
@@ -145,13 +182,15 @@ try {
   if (-not (Test-Path -LiteralPath $outPath) -or ((Get-Item -LiteralPath $outPath).Length -lt 10000)) { throw "recording stopped but no usable video was written. See $ffLogPath" }
 
   if ($console -ne [IntPtr]::Zero) { [DemoVideo.Native]::ShowWindow($console, 9) | Out-Null }
-  [Console]::Beep(660, 150)
+  try { [Console]::Beep(660, 150) } catch { }
   Report "state=done"
   Write-Host ""
   Write-Host "Done. $marks scene mark(s)."
   Write-Host "Video : $outPath"
   Write-Host "Clicks: $logPath"
   Write-Host "Next  : tell the assistant the recording is finished."
+  # "Recording finished. Go back to the AI assistant and say it is done."
+  Show-Message ((Text 0x9304,0x5F71,0x5B8C,0x6210,0x3002,0x8ACB,0x56DE,0x5230,0x20,0x41,0x49,0x20,0x52A9,0x7406,0x8AAA,0x300C,0x9304,0x597D,0x4E86,0x300D,0x3002) + "`n`n" + $outPath)
   Finish 0
 }
 catch {
@@ -164,5 +203,7 @@ catch {
   try { if ($console -ne [IntPtr]::Zero) { [DemoVideo.Native]::ShowWindow($console, 9) | Out-Null } } catch { }
   Write-Host ""
   Write-Host "ERROR: $message"
+  # "Recording failed"
+  Show-Message ((Text 0x9304,0x5F71,0x5931,0x6557) + "`n`n" + $message)
   Finish 2
 }

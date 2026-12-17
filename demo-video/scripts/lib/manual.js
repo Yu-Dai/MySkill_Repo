@@ -14,7 +14,8 @@ const { spawn, spawnSync } = require('child_process');
 const core = require('./core');
 const { Blocked } = core;
 
-const TODO_CAPTION = 'TODO：這個場景在展示什麼（12 字以內）';
+const TODO_CAPTION = 'TODO';
+const TODO_SEEN = 'TODO';
 
 function need(flags, name, example) {
   if (flags[name] == null || flags[name] === true) throw new Blocked(`少了 --${name}。`, '這個指令需要它才知道要處理什麼。', `加上 --${name}=${example} 再執行一次。`, '不要省略必要的參數。');
@@ -67,6 +68,7 @@ function powershellDiagnosis() {
  * 預設另開一個視窗、確認真的開始錄了才返回；--foreground 則在目前的視窗執行並等到錄完。
  */
 async function record({ flags }) {
+  if (flags.window == null && process.env.DEMO_VIDEO_TARGET === 'window') flags.window = true;
   if (flags.out == null && process.env.DEMO_VIDEO_OUT) flags.out = process.env.DEMO_VIDEO_OUT; // record.cmd 被 record 開起來時，路徑從這裡傳
   const out = path.resolve(need(flags, 'out', 'demo-raw.mp4'));
   if (process.platform !== 'win32') throw new Blocked('record 只能在 Windows 上執行。', '它靠 Windows 的螢幕擷取與 PowerShell。', '在其他系統請使用者用任何工具錄好螢幕，再直接執行 post --video=<錄影檔>。', '不要自己寫錄影程式。');
@@ -77,11 +79,12 @@ async function record({ flags }) {
   const output = outputPathOf(out);
   for (const old of [out, eventsPathOf(out), status, output]) if (fs.existsSync(old)) fs.unlinkSync(old); // 舊的檔案留著會讓人誤以為這次有錄到
   const script = path.join(__dirname, '..', 'record-screen.ps1');
-  const args = ['-NoProfile', ...policyArgs(), '-File', script, '-Out', out, '-Ffmpeg', ffmpeg.bin, '-Encoder', ffmpeg.h264, '-Status', status];
+  const args = ['-NoProfile', ...policyArgs(), '-File', script, '-Out', out, '-Ffmpeg', ffmpeg.bin, '-Encoder', ffmpeg.h264, '-Status', status, '-Target', flags.window ? 'window' : 'screen'];
+  const what = flags.window ? '倒數結束時在最前面的那個視窗' : '倒數結束時滑鼠所在的那個螢幕';
   const next = `node scripts/demo.js post --video="${out}" --out=draft.json`;
 
   if (flags.foreground) {
-    console.log('倒數 3 秒後開始錄整個主螢幕。Ctrl+Alt+F9 換場，Ctrl+Alt+F10 結束。');
+    console.log(`倒數 3 秒後開始錄：${what}。Ctrl+Alt+F9 換場，Ctrl+Alt+F10 結束。`);
     const done = spawnSync('powershell.exe', [...args, '-Pause'], { stdio: 'inherit' });
     const final = readStatus(status);
     if (done.error || final.state !== 'done') throw startFailure(final, status, out, done.error && done.error.message);
@@ -93,7 +96,7 @@ async function record({ flags }) {
   // （直接把 PowerShell 當成背景程序啟動，在實測的電腦上會一啟動就結束。）
   let spawnError = null, exited = null;
   // 在 scripts 資料夾裡執行，指令列就不用帶任何路徑（避開空白與中文路徑的引號問題）
-  const child = spawn('cmd.exe', ['/d', '/s', '/c', '"start "demo-video" cmd /c record.cmd"'], { cwd: path.join(__dirname, '..'), stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true, env: { ...process.env, DEMO_VIDEO_OUT: out } });
+  const child = spawn('cmd.exe', ['/d', '/s', '/c', '"start "demo-video" cmd /c record.cmd"'], { cwd: path.join(__dirname, '..'), stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true, env: { ...process.env, DEMO_VIDEO_OUT: out, DEMO_VIDEO_TARGET: flags.window ? 'window' : 'screen' } });
   child.on('error', (err) => { spawnError = err.message; });
   child.on('exit', (code) => { if (code !== 0) exited = code; }); // start 本身馬上結束是正常的
   // 等它走完倒數、ffmpeg 真的開始錄；任何一步失敗都會在這段時間內看得出來
@@ -106,9 +109,9 @@ async function record({ flags }) {
   }
   child.unref();
   if (current.state !== 'recording') throw startFailure(current, status, out, spawnError, exited);
-  console.log(`錄影已經開始（已確認錄影程式在執行），正在錄整個主螢幕。\n影片會存到：${out}`);
+  console.log(`錄影已經開始（已確認錄影程式在執行）。錄的範圍：${current.area || what}\n影片會存到：${out}`);
   if (exited != null) console.log('注意：錄影程式剛剛已經結束了，請問使用者是不是已經按了結束。');
-  console.log('請把下面這段話轉告使用者，然後等使用者說「錄好了」，不要自己繼續：\n  - 會跳出一個錄影視窗，倒數 3、2、1 之後聽到一聲長嗶就是開始錄了，視窗會自己縮到工作列\n  - 照想展示的順序操作一遍，慢一點、每個重點停一下\n  - 每換一個重點按 Ctrl+Alt+F9（會嗶一聲，之後變成一個場景）\n  - 全部做完按 Ctrl+Alt+F10 結束，錄影視窗會再跳出來顯示完成');
+  console.log(`請把下面這段話轉告使用者，然後等使用者說「錄好了」，不要自己繼續：\n  - 會跳出一個錄影視窗，倒數 3、2、1 之後聽到一聲長嗶就是開始錄了，視窗會自己縮到工作列\n  - 錄的是${what}，其他地方不會入鏡\n  - 照想展示的順序操作一遍，慢一點、每個重點停一下\n  - 每換一個重點按 Ctrl+Alt+F9（會嗶一聲，之後變成一個場景）\n  - 全部做完按 Ctrl+Alt+F10 結束，錄影視窗會再跳出來顯示完成`);
   console.log(`使用者說錄好之後的下一步：${next}`);
 }
 
@@ -212,22 +215,74 @@ async function post({ flags }) {
     marks = log.marks.map((t) => t + offset).filter((t) => t > 0.5 && t < info.duration - 0.5);
   }
   const bounds = [0, ...marks, info.duration];
-  const scenes = [];
+  const dir = path.dirname(out);
+  const shots = out.replace(/\.[^.\\/]+$/, '') + '-frames';
+  const scenes = [], sheets = [];
   for (let i = 0; i + 1 < bounds.length; i++) {
     const [start, end] = [bounds[i], bounds[i + 1]];
     const inScene = clicks.filter((c) => c.t >= start && c.t < end);
-    scenes.push({ source: 'footage', caption: TODO_CAPTION, sub: '', hold: 0.2, steps: footageSteps(start, end, inScene) });
+    const file = path.join(shots, `scene-${String(i + 1).padStart(2, '0')}.png`);
+    sheets.push({ file, columns: 1, width: 1280, cells: sceneTimes(start, end, inScene).map((t) => ({ t, label: `場景 ${i + 1}｜影片第 ${t.toFixed(1)} 秒` })) });
+    // 欄位的順序就是填寫的順序：先看圖、寫下看到什麼，再寫字幕
+    scenes.push({ source: 'footage', _frames: path.relative(dir, file).split(path.sep).join('/'), _time: `${start.toFixed(1)}–${end.toFixed(1)} 秒`, seen: TODO_SEEN, caption: TODO_CAPTION, sub: '', hold: 0.2, steps: footageSteps(start, end, inScene) });
   }
-  const dir = path.dirname(out);
-  const board = { title: 'TODO：產品名稱', tagline: 'TODO：一句話介紹', outro: '', maxSeconds: Number(flags.max) || 60, layout: 'wide', sources: { footage: { video: path.relative(dir, video) || path.basename(video) } }, scenes };
+  await stills(video, sheets);
+  const board = { title: 'TODO', tagline: 'TODO', outro: '', maxSeconds: Number(flags.max) || 60, layout: 'wide', sources: { footage: { video: path.relative(dir, video) || path.basename(video) } }, scenes };
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(out, JSON.stringify(board, null, 2) + '\n');
-  console.log(`影片 ${info.width}x${info.height}，${info.duration.toFixed(1)} 秒；點擊 ${clicks.length} 次，標記 ${marks.length} 個。`);
+  console.log(`影片 ${info.width}x${info.height}，${info.duration.toFixed(1)} 秒；點擊 ${clicks.length} 次，換場標記 ${marks.length} 個。`);
   console.log(`已寫出分鏡表草稿：${out}（${scenes.length} 個場景）`);
-  console.log(`下一步：\n  1. 先看懂錄了什麼：node scripts/demo.js frames --video=<影片> --every=3 --out=frames.png，然後打開那張圖。\n  2. 把每個 TODO 換成真的標題與字幕。\n  3. ${clicks.length > 0 ? '推近與快轉已依點擊排好；想強調別的地方就加 zoom（at 是影片的像素座標）。' : '沒有滑鼠紀錄，所以沒有自動推近。看圖決定要強調的位置，加上 zoom（at 是影片的像素座標），並用 play 的 from、to、rate 剪掉或快轉空檔。'}\n  4. node scripts/demo.js check <草稿>，通過後 node scripts/demo.js render <草稿>。`);
+  console.log(`每個場景的畫面：\n${sheets.map((sheet, i) => `  場景 ${i + 1}：${sheet.file}`).join('\n')}`);
+  console.log(`下一步，一個場景一個場景做：\n  1. 打開那個場景的圖（每張有 ${sheets[0].cells.length} 格，由上到下是時間順序）。\n  2. 在草稿那個場景的 seen 寫下圖裡實際看到的事：是什麼軟體、使用者做了什麼、畫面出現什麼。要引用圖上看得到的文字。\n  3. 根據 seen 寫 caption 和 sub。\n  全部場景做完，再填最上面的 title、tagline，然後執行 node scripts/demo.js check ${path.basename(out)}`);
+  if (clicks.length === 0) console.log('注意：沒有滑鼠紀錄，所以沒有自動推近。想強調某個位置時，照 references/storyboard.md 加 zoom。');
 }
 
 // ---------- frames：影片抽格 ----------
+
+/**
+ * 從影片抽格，排成圖片。sheets 是 [{ file, columns, width, cells: [{ t, label }] }]，一個 sheet 輸出一張圖。
+ */
+async function stills(video, sheets) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-video-'));
+  const playable = core.playableVideo(video, tmp);
+  const server = await core.startServer({}, path.dirname(video));
+  const browser = await core.launchBrowser({ preferSystem: playable.needsSystemBrowser });
+  try {
+    const src = server.register(playable.file);
+    for (const sheet of sheets) {
+      const page = await browser.newPage({ viewport: { width: sheet.columns * (sheet.width + 12) + 12, height: 600 } });
+      await page.goto(server.base + '/__blank');
+      await page.evaluate(async ({ src, sheet }) => {
+        document.body.style.cssText = `margin:0;padding:12px;background:#111;font:20px sans-serif;color:#fff;display:grid;grid-template-columns:repeat(${sheet.columns},${sheet.width}px);gap:12px`;
+        const video = document.createElement('video');
+        video.muted = true; video.src = src;
+        await new Promise((resolve) => { video.onloadeddata = resolve; });
+        for (const cell of sheet.cells) {
+          video.currentTime = Math.min(cell.t, Math.max(0, video.duration - 0.05));
+          await new Promise((resolve) => { video.onseeked = resolve; });
+          const canvas = document.createElement('canvas');
+          canvas.width = sheet.width; canvas.height = Math.round(sheet.width * video.videoHeight / video.videoWidth);
+          canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+          const box = document.createElement('div');
+          const label = document.createElement('div');
+          label.style.cssText = 'padding:2px 0 6px'; label.textContent = cell.label;
+          box.appendChild(label); box.appendChild(canvas); document.body.appendChild(box);
+        }
+      }, { src, sheet });
+      fs.mkdirSync(path.dirname(sheet.file), { recursive: true });
+      await page.screenshot({ path: sheet.file, fullPage: true });
+      await page.close();
+    }
+  } finally { await browser.close(); await server.close(); }
+}
+
+/** 一個場景挑三個時間點：有點擊就看點擊之後的畫面，沒有就平均取。 */
+function sceneTimes(start, end, clicks) {
+  const after = clicks.map((c) => Math.min(end - 0.1, c.t + 0.8));
+  const even = [0.2, 0.5, 0.85].map((f) => start + (end - start) * f);
+  const picked = after.length >= 3 ? [after[0], after[Math.floor(after.length / 2)], after[after.length - 1]] : [...after, ...even].slice(0, 3);
+  return [...new Set(picked.map((t) => Math.round(Math.max(start, t) * 10) / 10))].sort((a, b) => a - b);
+}
 
 async function frames({ flags }) {
   const video = path.resolve(need(flags, 'video', '錄影.mp4'));
@@ -237,33 +292,7 @@ async function frames({ flags }) {
   if (flags.at && flags.at !== true) times = String(flags.at).split(',').map(Number);
   else { const every = Number(flags.every) || Math.max(1, info.duration / 12); times = []; for (let t = every / 2; t < info.duration; t += every) times.push(t); }
   times = times.filter((t) => t >= 0 && t <= info.duration).slice(0, 40);
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-video-'));
-  const playable = core.playableVideo(video, tmp);
-  const server = await core.startServer({}, path.dirname(video));
-  const browser = await core.launchBrowser({ preferSystem: playable.needsSystemBrowser });
-  try {
-    const page = await browser.newPage({ viewport: { width: 1300, height: 800 } });
-    await page.goto(server.base + '/__blank');
-    await page.evaluate(async ({ src, list }) => {
-      document.body.style.cssText = 'margin:0;padding:10px;background:#111;font:14px sans-serif;color:#eee;display:grid;grid-template-columns:1fr 1fr;gap:10px';
-      const video = document.createElement('video');
-      video.muted = true; video.src = src;
-      await new Promise((resolve) => { video.onloadeddata = resolve; });
-      for (const t of list) {
-        video.currentTime = t;
-        await new Promise((resolve) => { video.onseeked = resolve; });
-        const canvas = document.createElement('canvas');
-        canvas.width = 640; canvas.height = Math.round(640 * video.videoHeight / video.videoWidth);
-        canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-        canvas.style.width = '100%';
-        const box = document.createElement('div');
-        box.innerHTML = `<div style="padding:2px 0 4px">${t.toFixed(1)} 秒</div>`;
-        box.appendChild(canvas); document.body.appendChild(box);
-      }
-    }, { src: server.register(playable.file), list: times });
-    fs.mkdirSync(path.dirname(out), { recursive: true });
-    await page.screenshot({ path: out, fullPage: true });
-  } finally { await browser.close(); await server.close(); }
+  await stills(video, [{ file: out, columns: 2, width: 640, cells: times.map((t) => ({ t, label: `${t.toFixed(1)} 秒` })) }]);
   console.log(`已輸出 ${times.length} 格：${out}\n影片原始大小 ${info.width}x${info.height}；zoom 的 at 要用這個大小的像素座標（圖上的位置 ÷ 640 × ${info.width}）。`);
 }
 

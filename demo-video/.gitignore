@@ -10,3 +10,5 @@ vendor/ffmpeg/*.part
 demo-video-ffmpeg.log
 draft.json
 *.record.out.log
+draft-frames/
+*-frames/

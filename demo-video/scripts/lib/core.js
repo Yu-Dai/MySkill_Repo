@@ -56,7 +56,9 @@ function validate(board) {
   (board.scenes || []).forEach((scene, i) => {
     const where = `第 ${i + 1} 個場景`;
     if (!scene.source || !sources[scene.source]) problems.push(`${where} 的 source「${scene.source}」不在 sources 裡`);
+    if ('seen' in scene && (!String(scene.seen).trim() || /TODO/.test(scene.seen) || String(scene.seen).trim().length < 8)) problems.push(`${where} 的 seen 還沒寫：先打開 ${scene._frames || '那個場景的圖'}，寫下圖裡實際看到的事（至少一句完整的話）`);
     if (!scene.caption || /TODO/.test(scene.caption + (scene.sub || ''))) problems.push(`${where} 的字幕還沒寫（caption 是空的或還留著 TODO）`);
+    else if ([...scene.caption].length > 16) problems.push(`${where} 的 caption 有 ${[...scene.caption].length} 個字，太長了（上限 14 個字）`);
     (scene.steps || []).forEach((step, j) => {
       const at = `${where}第 ${j + 1} 步`;
       if (!STEP_FIELDS[step.do]) { problems.push(`${at} 的 do「${step.do}」不認得，可用的有：${Object.keys(STEP_FIELDS).join('、')}`); return; }
@@ -67,6 +69,7 @@ function validate(board) {
       if (kind === 'page' && step.do === 'play') problems.push(`${at}：play 只能用在影片來源`);
     });
   });
+  for (const key of ['title', 'tagline', 'outro']) if (/TODO/.test(board[key] || '')) problems.push(`最上面的 ${key} 還留著 TODO：填上使用者給的內容；tagline 和 outro 沒有的話留空字串`);
   if (board.layout && !['split', 'wide'].includes(board.layout)) problems.push('layout 只能是 split（左邊畫面、右邊字幕）或 wide（上面畫面、下面字幕）');
   if (problems.length > 0) {
     throw new Blocked(`分鏡表有 ${problems.length} 個問題：\n  - ${problems.join('\n  - ')}`, '先把格式問題一次列完，才不用錄到一半才失敗。', '逐條修正後重跑同一個指令。欄位說明在 references/storyboard.md。', '不要刪掉場景來閃過問題。');

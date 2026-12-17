@@ -34,7 +34,8 @@ const jsonl = (file, rows) => fs.writeFileSync(file, rows.map((row) => JSON.stri
   const footage = path.join(out, produced);
   const events = footage.replace(/\.[^.]+$/, '') + '.events.jsonl';
   const draft = path.join(out, 'draft.json');
-  const meta = { type: 'meta', tool: 'record-screen', width: 2560, height: 1440 };
+  // 錄的是主螢幕左邊的第二個螢幕（2560x1440），所以螢幕座標的 x 是負的
+  const meta = { type: 'meta', tool: 'record-screen', target: 'screen', region: { x: -2560, y: 0, width: 2560, height: 1440 } };
 
   // 還沒按結束：紀錄裡沒有 end
   jsonl(events, [meta, { type: 'down', t: 5.0, x: 600, y: 400 }]);
@@ -48,24 +49,33 @@ const jsonl = (file, rows) => fs.writeFileSync(file, rows.map((row) => JSON.stri
 
   // 錄完：紀錄的時鐘比影片早 1 秒開始（end 比影片長度多 1），螢幕是 2560x1440、影片是 1920x1080
   const duration = Number((/，([\d.]+) 秒；/.exec(run('post', `--video=${footage}`, '--events=' + writeEmpty(), `--out=${path.join(out, 'probe.json')}`).text) || [])[1]);
-  jsonl(events, [meta, { type: 'down', t: 5.0, x: 640, y: 480 }, { type: 'mark', t: 9.0 }, { type: 'down', t: 12.0, x: 1920, y: 960 }, { type: 'end', t: duration + 1 }]);
+  jsonl(events, [meta, { type: 'down', t: 5.0, x: 640 - 2560, y: 480 }, { type: 'down', t: 6.0, x: 300, y: 300 }, { type: 'mark', t: 9.0 }, { type: 'down', t: 12.0, x: 1920 - 2560, y: 960 }, { type: 'end', t: duration + 1 }]);
   step = run('post', `--video=${footage}`, `--out=${draft}`, '--max=12');
   let board = null;
   try { board = JSON.parse(fs.readFileSync(draft, 'utf8')); } catch (err) { /* 下面會記為失敗 */ }
   const zoom = board && board.scenes[0].steps.find((s) => s.do === 'zoom');
   const tapAt = board && board.scenes[0].steps.findIndex((s) => s.do === 'tap');
   const before = board && board.scenes[0].steps[tapAt - 1];
-  const aligned = !!zoom && zoom.at[0] === 480 && zoom.at[1] === 360 && before && Math.abs(before.to - 4.0) < 0.05 && board.scenes.length === 2;
-  record('post：自動找到滑鼠紀錄，換算位置與時間，排出推近', step.ok && aligned, step.ok && aligned ? '' : step.text + JSON.stringify(board && board.scenes[0].steps));
+  const taps = board ? board.scenes[0].steps.filter((s) => s.do === 'tap').length : 0; // 點在別的螢幕上的那一下不該算進來
+  const sheetsOk = board && board.scenes.every((scene) => scene.seen === 'TODO' && fs.existsSync(path.join(out, scene._frames)));
+  const aligned = !!zoom && zoom.at[0] === 480 && zoom.at[1] === 360 && before && Math.abs(before.to - 4.0) < 0.05 && board.scenes.length === 2 && taps === 1 && sheetsOk;
+  record('post：只算錄到的那個螢幕上的點擊，換算位置與時間，每個場景輸出一張圖', step.ok && aligned, step.ok && aligned ? '' : step.text + JSON.stringify(board && board.scenes[0].steps));
 
   step = run('frames', `--video=${footage}`, '--every=4', `--out=${path.join(out, 'frames.png')}`);
   record('frames：影片抽格', step.ok && fs.existsSync(path.join(out, 'frames.png')), step.ok ? '' : step.text);
 
   if (board) {
     const blocked = run('check', draft);
-    fs.writeFileSync(draft, fs.readFileSync(draft, 'utf8').replace(/TODO[^"]*/g, '測試字幕'));
+    // 只填字幕、沒填 seen：還是要擋下
+    const filled = JSON.parse(fs.readFileSync(draft, 'utf8'));
+    Object.assign(filled, { title: '測試', tagline: '' });
+    filled.scenes.forEach((scene) => { scene.caption = '測試字幕'; });
+    fs.writeFileSync(draft, JSON.stringify(filled, null, 2));
+    const noSeen = run('check', draft);
+    filled.scenes.forEach((scene) => { scene.seen = '畫面上是待辦清單，使用者新增了一個項目'; });
+    fs.writeFileSync(draft, JSON.stringify(filled, null, 2));
     const passed = run('check', draft);
-    record('check：草稿留著 TODO 時擋下，填好後通過', !blocked.ok && blocked.text.includes('TODO') && passed.ok, passed.ok ? '' : passed.text);
+    record('check：留著 TODO 或沒寫 seen 時擋下，填好後通過', !blocked.ok && blocked.text.includes('TODO') && !noSeen.ok && noSeen.text.includes('seen') && passed.ok, passed.ok ? '' : passed.text);
     step = run('render', draft, `--out=${path.join(out, 'final.mp4')}`);
     record('render：輸出影片與總覽圖', step.ok && fs.readdirSync(out).some((name) => /^final\.(mp4|webm)$/.test(name)) && fs.existsSync(path.join(out, 'final-sheet.png')), step.ok ? '' : step.text);
   }

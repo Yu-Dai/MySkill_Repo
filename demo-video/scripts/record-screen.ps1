@@ -2,6 +2,9 @@
   Records the primary screen with ffmpeg and logs mouse clicks for "demo.js post".
   Started by:  node scripts/demo.js record --out=demo-raw.mp4   (or by record.cmd)
 
+  -Target screen : records the monitor the mouse pointer is on when the countdown ends.
+  -Target window : records the area of the window that is in front at that moment.
+
   Keys:  Ctrl+Alt+F9 = mark a new scene,  Ctrl+Alt+F10 = stop.
   Only the state of the left mouse button, Ctrl, Alt, F9 and F10 is polled.
   No keyboard hook is installed and nothing that is typed is recorded.
@@ -19,6 +22,7 @@ param(
   [string]$Encoder = "libopenh264",
   [int]$Countdown = 3,
   [string]$Status = "",
+  [ValidateSet("screen", "window")][string]$Target = "screen",
   [switch]$Pause,
   [switch]$Notify
 )
@@ -62,7 +66,15 @@ try {
 
   Add-Type -Namespace DemoVideo -Name Native -MemberDefinition @"
 [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+[StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int Size; public RECT Monitor; public RECT Work; public int Flags; }
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[DllImport("shcore.dll")] public static extern int SetProcessDpiAwareness(int value);
+[DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT point, int flags);
+[DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out RECT rect);
+[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out RECT rect, int size);
 [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
 [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
 [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
@@ -70,11 +82,9 @@ try {
 [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
 "@
 
-  # Cursor positions and the screen size are read in the same coordinate space,
-  # and "post" rescales them to the video size, so display scaling does not matter.
-  [DemoVideo.Native]::SetProcessDPIAware() | Out-Null
-  $width = [DemoVideo.Native]::GetSystemMetrics(0)
-  $height = [DemoVideo.Native]::GetSystemMetrics(1)
+  # Work in real pixels on every monitor, so that the area given to ffmpeg and the
+  # logged click positions use the same coordinates.
+  try { [DemoVideo.Native]::SetProcessDpiAwareness(2) | Out-Null } catch { [DemoVideo.Native]::SetProcessDPIAware() | Out-Null }
 
   $VK_LBUTTON = 0x01; $VK_CONTROL = 0x11; $VK_MENU = 0x12; $VK_F9 = 0x78; $VK_F10 = 0x79
   function Test-Key([int]$key) { return ([DemoVideo.Native]::GetAsyncKeyState($key) -band 0x8000) -ne 0 }
@@ -121,12 +131,46 @@ try {
   if ($console -ne [IntPtr]::Zero) { [DemoVideo.Native]::ShowWindow($console, 6) | Out-Null }
   Start-Sleep -Milliseconds 400
 
+  # Decide what to record now, after the countdown: the user has had time to put the
+  # pointer on the right monitor / bring the right window to the front.
+  $at = New-Object DemoVideo.Native+POINT
+  [DemoVideo.Native]::GetCursorPos([ref]$at) | Out-Null
+  $monitor = New-Object DemoVideo.Native+MONITORINFO
+  $monitor.Size = [System.Runtime.InteropServices.Marshal]::SizeOf($monitor)
+  [DemoVideo.Native]::GetMonitorInfo([DemoVideo.Native]::MonitorFromPoint($at, 2), [ref]$monitor) | Out-Null
+  $area = $monitor.Monitor
+  $recorded = "screen"
+  if ($Target -eq "window") {
+    $window = [DemoVideo.Native]::GetForegroundWindow()
+    $rect = New-Object DemoVideo.Native+RECT
+    $got = $false
+    if ($window -ne [IntPtr]::Zero) {
+      # The DWM bounds leave out the invisible resize border that GetWindowRect includes.
+      try { $got = ([DemoVideo.Native]::DwmGetWindowAttribute($window, 9, [ref]$rect, 16) -eq 0) } catch { $got = $false }
+      if (-not $got) { $got = [DemoVideo.Native]::GetWindowRect($window, [ref]$rect) }
+    }
+    # Keep the window area inside its own monitor (which may not be the one the pointer
+    # is on); fall back to the whole monitor if the window is tiny.
+    if ($got) {
+      $at.X = [int](($rect.Left + $rect.Right) / 2); $at.Y = [int](($rect.Top + $rect.Bottom) / 2)
+      [DemoVideo.Native]::GetMonitorInfo([DemoVideo.Native]::MonitorFromPoint($at, 2), [ref]$monitor) | Out-Null
+      $area = $monitor.Monitor
+      $rect.Left = [Math]::Max($rect.Left, $area.Left); $rect.Top = [Math]::Max($rect.Top, $area.Top)
+      $rect.Right = [Math]::Min($rect.Right, $area.Right); $rect.Bottom = [Math]::Min($rect.Bottom, $area.Bottom)
+      if (($rect.Right - $rect.Left) -ge 320 -and ($rect.Bottom - $rect.Top) -ge 240) { $area = $rect; $recorded = "window" }
+    }
+  }
+  $left = $area.Left; $top = $area.Top
+  # yuv420p needs even width and height.
+  $width = ($area.Right - $area.Left); $width -= ($width % 2)
+  $height = ($area.Bottom - $area.Top); $height -= ($height % 2)
+  Report "area=$recorded ${width}x${height} at $left,$top"
+
   $Codec = "-c:v libopenh264 -b:v 16M -g 60 -allow_skip_frames 0"
   if ($Encoder -eq "libx264") { $Codec = "-c:v libx264 -preset ultrafast -crf 16" }
   $info = New-Object System.Diagnostics.ProcessStartInfo
   $info.FileName = $Ffmpeg
-  # The crop keeps width and height even, which yuv420p requires.
-  $info.Arguments = "-y -loglevel error -f gdigrab -framerate $Fps -draw_mouse 1 -i desktop -vf `"crop=trunc(iw/2)*2:trunc(ih/2)*2`" $Codec -pix_fmt yuv420p `"$outPath`""
+  $info.Arguments = "-y -loglevel error -f gdigrab -framerate $Fps -draw_mouse 1 -offset_x $left -offset_y $top -video_size ${width}x${height} -i desktop $Codec -pix_fmt yuv420p `"$outPath`""
   $info.UseShellExecute = $false
   $info.RedirectStandardInput = $true
   # ffmpeg writes its own messages to demo-video-ffmpeg.log next to the video.
@@ -142,7 +186,7 @@ try {
 
   $log = New-Object System.IO.StreamWriter($logPath, $false, (New-Object System.Text.UTF8Encoding($false)))
   $log.AutoFlush = $true
-  $log.WriteLine("{`"type`":`"meta`",`"tool`":`"record-screen`",`"pid`":$PID,`"width`":$width,`"height`":$height}")
+  $log.WriteLine("{`"type`":`"meta`",`"tool`":`"record-screen`",`"pid`":$PID,`"target`":`"$recorded`",`"region`":{`"x`":$left,`"y`":$top,`"width`":$width,`"height`":$height}}")
   Report "state=recording"
   try { [Console]::Beep(1000, 200) } catch { }
 

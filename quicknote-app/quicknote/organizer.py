@@ -2,11 +2,13 @@
 
 兩階段，讓中小型模型也穩定：
   1. 分派（route）：隨手記的內容各自歸到哪個主題，一頁可以拆成多個主題；順便找出有明確日期的日程與待辦（提醒）。輸出 JSON。
-  2. 合併（merge）：逐主題把新內容併入現有筆記。輸出受限的 HTML 片段。
+  2. 合併（merge）：逐主題把新內容併入現有筆記。輸出 Markdown。
+另外有重新整理（refine）：把一份已經存檔的筆記交給模型再整理一次。
 模型不一定可靠，所以程式端另外把關：原文不可漏、圖片不可漏、舊筆記不可縮水。
 提醒只是建議：模型列出來的要等使用者在預覽時確認才會加入，這裡不寫入任何東西。
 
-隨手記送進來的文字（page["text"]）是 Markdown 寫法，圖片所在的位置是一行 [圖片: 檔名]。
+筆記與隨手記都是 Markdown。送給模型之前，圖片的寫法 ![…](…) 會先換成一行 [圖片: 檔名]（模型照抄這種記號比較不會出錯），
+模型回來之後再換回原本的寫法，所以圖片的說明與大小不會被模型改掉。
 
 要調整 AI 的行為，改這個檔案裡的提示詞。
 """
@@ -15,15 +17,15 @@ from __future__ import annotations
 import base64
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Callable
 
 from . import modelclient
+from .htmlmd import html_to_markdown, looks_like_html
 from .modelclient import ModelError
 from .settings import LEVEL_CUSTOM, LEVEL_DEFAULT, Settings
-from .store import DUE_FORMAT, Store, date_str, esc_attr, html_to_text
+from .store import DUE_FORMAT, IMAGE_MARK, IMAGE_MD, Store, date_str, image_md, md_to_text
 
-IMG_PREFIX = "../../assets/"  # notes/<分類>/<主題>.html 相對於 assets/
 # 現有筆記超過這個字數就不讓模型重寫，只附加新段落。有填 context length 或 max output tokens 時會再依它們縮小。
 REWRITE_LIMIT_CHARS = 8000
 REWRITE_CONTEXT_SHARE = 0.3  # 現有筆記最多佔 context length 的比例（一個字約當一個 token 估算）
@@ -37,14 +39,14 @@ ERROR_PREVIEW_CHARS = 160
 DEFAULT_REMINDER_TIME = "09:00"  # 原文只有日期、沒寫時間時用這個時間提醒
 MAX_REMINDERS_PER_GROUP = 20
 REMINDER_MAX_YEARS_AHEAD = 5  # 日期離現在太遠多半是模型算錯
-FIGURE_SIZES = ("s", "m", "l")
+LEVEL_KEEPS_EVERYTHING = 2  # 整理程度在這以下（含）不該刪內容，重新整理時要檢查有沒有縮水
 WEEKDAYS = "一二三四五六日"
 
 LEVEL_RULES = {
-    1: "【整理程度：只排版歸類】使用者寫的每一個字都必須原樣保留：不改寫、不修錯字、不刪減、不增加任何內容。你只能決定每句話放在哪個小節、用哪種元件呈現，以及替小節取標題。",
+    1: "【整理程度：只排版歸類】使用者寫的每一個字都必須原樣保留：不改寫、不修錯字、不刪減、不增加任何內容。你只能決定每句話放在哪個小節、用哪種寫法呈現，以及替小節取標題。",
     2: "【整理程度：修正語句】可以修正錯字、標點與不通順的句子，補上省略的主詞讓句子完整。不可刪減資訊、不可濃縮、不可加入原文沒有的資訊。",
-    3: "【整理程度：濃縮改寫】可以合併重複內容、精簡語句、重新組織段落。所有事實（數字、名稱、指令、路徑、日期、人名）必須保留。可以用結論框標出重點，但只能是原文已經有的結論。不可加入原文沒有的資訊或建議。",
-    4: '【整理程度：可自行補充】可以濃縮改寫（所有事實必須保留），另外可以補充你確定的相關背景或說明。你補充的內容必須全部放在 <aside class="callout ai"> 裡，不可混進其他段落。',
+    3: "【整理程度：濃縮改寫】可以合併重複內容、精簡語句、重新組織段落。所有事實（數字、名稱、指令、路徑、日期、人名）必須保留。可以用結論的重點框標出重點，但只能是原文已經有的結論。不可加入原文沒有的資訊或建議。",
+    4: "【整理程度：可自行補充】可以濃縮改寫（所有事實必須保留），另外可以補充你確定的相關背景或說明。你補充的內容必須全部放在「> **AI 補充**」開頭的引用區塊裡，不可混進其他段落。",
 }
 
 ROUTE_SYSTEM = """你是筆記歸檔助手。使用者工作時在便利貼上隨手記東西，你要判斷每一頁的內容該歸到哪個「主題筆記」。
@@ -72,34 +74,27 @@ ROUTE_SYSTEM = """你是筆記歸檔助手。使用者工作時在便利貼上�
 MERGE_SYSTEM = """你是筆記整理員，負責把使用者的隨手記整理成筆記。你不是顧問，不要給建議。
 
 輸出格式：
-- 只輸出筆記內文的 HTML 片段。不要開場白、結語、說明，不要 Markdown，不要 ``` 包裹。
-- 只能使用這些標籤：<h2> <h3> <p> <ul> <ol> <li> <table> <thead> <tbody> <tr> <th> <td> <pre> <code> <strong> <mark> <a href> <figure> <img> <figcaption> <details> <summary> <aside>
-- 待辦清單：<ul class="todo"><li>未完成</li><li class="done">已完成</li></ul>
-- 重點框：<aside class="callout"><p>提示</p></aside>、<aside class="callout warn"><p>注意</p></aside>、<aside class="callout key"><p>結論</p></aside>
-- 不要輸出 <h1>、<html>、<body>、<style>、<script>，不要寫 style 屬性。
-- 用 <h2> 分小節。指令、路徑、程式碼用 <code> 或 <pre><code>。成對的資料用表格。
+- 只輸出筆記內文，用 Markdown 寫。不要開場白、結語、說明，不要用 ``` 把整份內容包起來，不要寫 HTML 標籤。
+- 用 ## 分小節，小節底下還要再分才用 ###。不要輸出 # 一級標題。
+- 可以用的寫法：段落、- 項目清單、1. 編號清單、- [ ] 待辦（已完成寫 - [x]）、| 表格 |、`行內程式碼`、``` 程式碼區塊、**粗體**、==畫重點==、[文字](網址)。
+- 重點框寫成引用區塊，第一行是粗體的標籤，空一行後接內容。標籤只有三種：> **提示**、> **注意**、> **結論**。例如：
+  > **注意**
+  >
+  > 連線前要先開 VPN。
+- 指令、路徑、程式碼用 ` 或 ``` 包起來。成對的資料用表格。
 
 內容規則：
 - 數字、名稱、指令、路徑、網址、程式碼、錯誤訊息必須原樣保留。
-- 圖片：隨手記裡的 <figure> 標籤是使用者貼圖的位置，原樣保留在它旁邊的內容附近；另外列出的 <figure> 放進相關段落。每一張都要出現，不可修改 src 與 class。
-- 隨手記可能用了 Markdown 寫法，要轉成對應的標籤：==文字== 是使用者畫的重點，用 <mark>；**文字** 用 <strong>；「- [ ]」「- [x]」是待辦清單；| 分隔的是表格；``` 包住的是程式碼。
-- 看不懂或無法判斷意思的內容，原文照抄放到最後的 <h2>未整理</h2> 小節，不要猜。
+- 圖片：單獨一行的 [圖片: 檔名] 代表那個位置有一張圖片。每一個都要原樣保留、單獨一行，放在它原本旁邊的內容附近。不可修改檔名，不可刪除，不可自己新增。
+- ==文字== 是使用者畫的重點，保留 == 記號。
+- 看不懂或無法判斷意思的內容，原文照抄放到最後的「## 未整理」小節，不要猜。
 - 使用原文的語言，專有名詞維持原樣。"""
 
-_FENCE = re.compile(r"^```[a-z]*\s*\n(.*?)\n```\s*$", re.DOTALL | re.IGNORECASE)
-_BLOCK_TAG = re.compile(r"<(p|h2|h3|ul|ol|table|pre|aside|figure)\b", re.IGNORECASE)
-_H1 = re.compile(r"<h1[^>]*>.*?</h1>", re.DOTALL | re.IGNORECASE)
-_H2 = re.compile(r"<h2[^>]*>.*?</h2>", re.DOTALL)
-_ASSET = re.compile(r'assets/([\w.-]+)"', re.ASCII)
-_MD_HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
-_MD_ITEM = re.compile(r"^\s*([-*]|\d+\.)\s+(.*)$")
-_MD_TODO = re.compile(r"^\s*[-*]\s+\[( |x|X)\]\s+(.*)$")
-_MD_TABLE_ROW = re.compile(r"^\s*\|(.+)\|\s*$")
-_MD_TABLE_RULE = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
-_MD_FENCE = re.compile(r"^\s*```")
-_IMAGE_MARK = re.compile(r"\[圖片: ([\w.-]+)\]")
-_IMAGE_MARK_LINE = re.compile(r"^\s*\[圖片: ([\w.-]+)\]\s*$")
-_FIGURE_SIZE = re.compile(r'<figure class="w-([sml])">\s*<img[^>]*assets/([\w.-]+)"', re.ASCII)
+_FENCE = re.compile(r"^```([A-Za-z]*)[ \t]*\n(.*)\n```\s*$", re.DOTALL)
+_FENCE_LINE = re.compile(r"^\s*```", re.MULTILINE)
+_H1 = re.compile(r"^#\s+.*\n+")
+_H2 = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
+_IMAGE_MARK = re.compile(r"\\?\[圖片[:：] ?([\w.-]+)\\?\]")
 _TIME = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 _IMAGE_TYPES = {"jpg": "jpeg"}
 
@@ -107,8 +102,15 @@ Progress = Callable[[dict[str, Any]], None]
 
 
 def strip_fence(text: str) -> str:
-    match = _FENCE.match(text.strip())
-    return (match.group(1) if match else text).strip()
+    """模型有時會用 ``` 把整份輸出包起來。只在確定是外包裝時才拆：標了 markdown，或裡面沒有別的程式碼區塊。"""
+    text = text.strip()
+    match = _FENCE.match(text)
+    if not match:
+        return text
+    label, inner = match.group(1).lower(), match.group(2)
+    if label in ("markdown", "md") or (not label and not _FENCE_LINE.search(inner)):
+        return inner.strip()
+    return text
 
 
 def parse_json(text: str) -> dict[str, Any]:
@@ -123,99 +125,34 @@ def parse_json(text: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _esc(text: Any) -> str:
-    return str(text if text is not None else "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+def to_markers(markdown: str) -> tuple[str, dict[str, str]]:
+    """圖片的 Markdown 寫法換成記號。回傳換好的文字，以及每張圖原本的寫法（之後換回來用）。"""
+    originals: dict[str, str] = {}
+
+    def swap(match: re.Match[str]) -> str:
+        originals.setdefault(match.group(2), match.group(0))
+        return IMAGE_MARK.format(match.group(2))
+
+    return IMAGE_MD.sub(swap, markdown or ""), originals
 
 
-def markdown_to_html(markdown: str, figure: Callable[[str], str] | None = None) -> str:
-    """Markdown → 筆記用的 HTML。兩個用途：模型沒照規定輸出 HTML 時的保底轉換；
-    以及不採用模型結果時，把隨手記的原文直接放進筆記。figure 有給時，[圖片: 檔名] 那一行會換成圖片。"""
-    out: list[str] = []
-    open_list = ""  # 目前開著的清單：ul、ol、todo
-    table: list[list[str]] = []
-    code: list[str] | None = None
+def from_markers(text: str, originals: dict[str, str], allowed: set[str] | None = None) -> str:
+    """記號換回圖片的 Markdown 寫法。allowed 有給時，不在裡面的記號直接拿掉（模型自己編的檔名）。"""
+    def swap(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if allowed is not None and name not in allowed:
+            return ""
+        return originals.get(name) or image_md(name)
 
-    def inline(text: str) -> str:
-        text = re.sub(r"`([^`]+)`", r"<code>\1</code>", _esc(text))
-        text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
-        return re.sub(r"==([^=]+)==", r"<mark>\1</mark>", text)
-
-    def close() -> None:
-        nonlocal open_list, table
-        if open_list:
-            out.append("</ol>" if open_list == "ol" else "</ul>")
-        open_list = ""
-        if table:
-            head, *rows = table
-            cells = "".join(f"<th>{inline(cell)}</th>" for cell in head)
-            body = "".join("<tr>" + "".join(f"<td>{inline(cell)}</td>" for cell in row) + "</tr>" for row in rows)
-            out.append(f"<table><thead><tr>{cells}</tr></thead><tbody>{body}</tbody></table>")
-        table = []
-
-    def start_list(kind: str) -> None:
-        nonlocal open_list
-        if open_list != kind:
-            close()
-            out.append({"ul": "<ul>", "ol": "<ol>", "todo": '<ul class="todo">'}[kind])
-            open_list = kind
-
-    for line in re.split(r"\r?\n", markdown):
-        if code is not None:
-            if _MD_FENCE.match(line):
-                out.append(f"<pre><code>{_esc(chr(10).join(code))}</code></pre>")
-                code = None
-            else:
-                code.append(line)
-            continue
-        heading = _MD_HEADING.match(line)
-        todo = _MD_TODO.match(line)
-        item = _MD_ITEM.match(line)
-        image = _IMAGE_MARK_LINE.match(line) if figure else None
-        row = _MD_TABLE_ROW.match(line)
-        if _MD_FENCE.match(line):
-            close()
-            code = []
-        elif image:
-            close()
-            out.append(figure(image.group(1)))  # type: ignore[misc]
-        elif row:
-            if open_list:
-                close()
-            if not _MD_TABLE_RULE.match(line):
-                table.append([cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", row.group(1))])
-        elif heading:
-            close()
-            tag = "h2" if len(heading.group(1)) <= 2 else "h3"  # noqa: PLR2004 - # 與 ## 都當小節
-            out.append(f"<{tag}>{inline(heading.group(2))}</{tag}>")
-        elif todo:
-            start_list("todo")
-            done = ' class="done"' if todo.group(1).lower() == "x" else ""
-            out.append(f"<li{done}>{inline(todo.group(2))}</li>")
-        elif item:
-            start_list("ol" if item.group(1)[0].isdigit() else "ul")
-            out.append(f"<li>{inline(item.group(2))}</li>")
-        elif line.strip():
-            close()
-            out.append(f"<p>{inline(line.strip())}</p>")
-        else:
-            close()
-    if code is not None:
-        out.append(f"<pre><code>{_esc(chr(10).join(code))}</code></pre>")
-    close()
-    return "\n".join(out)
+    return _IMAGE_MARK.sub(swap, text)
 
 
-def _figure(file: str, size: str = "") -> str:
-    box = f' class="w-{size}"' if size in FIGURE_SIZES else ""
-    return f'<figure{box}><img src="{IMG_PREFIX}{esc_attr(file)}" alt=""></figure>'
+def _has_image(text: str, name: str) -> bool:
+    return IMAGE_MARK.format(name) in text or f"assets/{name}" in text
 
 
 def _norm(text: Any) -> str:
     return re.sub(r"\s+", "", str(text or ""))
-
-
-def _images_in(html: str) -> list[str]:
-    return _ASSET.findall(html or "")
 
 
 def _strings(value: Any) -> list[str]:
@@ -294,13 +231,16 @@ class Organizer:
         """頁面 → 主題群組（每個群組帶著要併入的原文與圖片）。"""
         existing = "\n".join(f"- [{note['category']}] {note['title']}：{note['summary']}" for note in notes) or "（目前沒有任何主題）"
         blocks = []
+        texts: dict[str, str] = {}
+        originals: dict[str, str] = {}
         for page in pages:
-            block = f"[頁面 id: {page['id']}]（記錄日期：{_day_label(_local_date(page.get('updated')))}）\n{page['text'].strip() or '（只有圖片）'}"
+            texts[page["id"]], found = to_markers(page["md"])
+            originals = {**found, **originals}
+            block = f"[頁面 id: {page['id']}]（記錄日期：{_day_label(_local_date(page.get('updated')))}）\n{texts[page['id']].strip()}"
             if page["images"]:
                 block += f"\n這一頁的圖片檔名：{'、'.join(page['images'])}"
             blocks.append(block)
         all_images = [name for page in pages for name in page["images"]]
-        sizes = {name: size for page in pages for size, name in _FIGURE_SIZE.findall(page.get("html") or "")}
         task = f"今天是 {_day_label(date_str())}。\n\n# 現有主題\n{existing}\n\n# 便利貼頁面\n\n" + "\n\n=====\n\n".join(blocks)
         data = parse_json(self.chat(ROUTE_SYSTEM, task, all_images))
 
@@ -337,14 +277,15 @@ class Organizer:
             mine = [group for group in groups
                     if any(item["page"] == page["id"] for item in group["items"]) or any(name in page["images"] for name in group["images"])]
             covered = _norm("".join(item["text"] for group in mine for item in group["items"] if item["page"] == page["id"]))
-            lost_lines = [line for line in re.split(r"\r?\n", page["text"]) if _norm(line) and _norm(line) not in covered]
+            text = texts[page["id"]]
+            lost_lines = [line for line in re.split(r"\r?\n", text) if _norm(line) and _norm(line) not in covered]
             lost_images = [name for name in page["images"] if name not in used_images]
             if not lost_lines and not lost_images:
                 continue
             if mine:
                 home = mine[0]
             else:
-                first_line = re.split(r"\r?\n", page["text"].strip())[0] if page["text"].strip() else ""
+                first_line = md_to_text(_IMAGE_MARK.sub("", text).strip().split("\n")[0])
                 home = {"title": (first_line or "未命名")[:FALLBACK_TITLE_CHARS], "category": "未分類", "tags": [], "summary": "", "digest": "", "items": [], "images": [], "reminders": []}
                 groups.append(home)
             if lost_lines:
@@ -363,65 +304,61 @@ class Organizer:
             else:
                 merged.append(group)
         for group in merged:
-            group["sizes"] = {name: sizes[name] for name in group["images"] if name in sizes}
+            group["originals"] = {name: originals[name] for name in group["images"] if name in originals}
         return merged
+
+    def _ask(self, rule_level: int, custom: str, task: str, images: list[str]) -> str:
+        """問模型並把回覆整理成乾淨的 Markdown 內文（圖片還是記號）。"""
+        rule = f"【使用者指定的整理方式】\n{custom.strip()}" if rule_level == LEVEL_CUSTOM and custom.strip() else LEVEL_RULES.get(rule_level, LEVEL_RULES[LEVEL_DEFAULT])
+        out = strip_fence(modelclient.strip_think(self.chat(f"{MERGE_SYSTEM}\n\n{rule}", task, images)))
+        if looks_like_html(out):
+            out = html_to_markdown(out)  # 模型沒照規定、回了 HTML
+        return _H1.sub("", out.strip() + "\n", count=1).strip()
 
     def merge(self, group: dict[str, Any], level: int = LEVEL_DEFAULT, custom: str = "") -> dict[str, Any]:
         """把一組新內容併入主題，回傳預覽用的結果（還沒寫入磁碟）。"""
         found = self.store.find_note(group["title"])
-        old_html = self.store.read_note(found["rel"])["html"] if found else ""
-        old_text = html_to_text(old_html)
-        sizes = group.get("sizes") if isinstance(group.get("sizes"), dict) else {}
+        old_md = self.store.read_note(found["rel"])["md"] if found else ""
+        old_text = md_to_text(old_md)
+        old_marked, old_originals = to_markers(old_md)
+        new_originals = group.get("originals") if isinstance(group.get("originals"), dict) else {}
+        originals = {**{str(k): str(v) for k, v in new_originals.items()}, **old_originals}
         images = set(group["images"])
+        allowed = images | set(old_originals)
 
-        def figure(name: str) -> str:
-            return _figure(name, str(sizes.get(name) or ""))
-
+        # 不屬於這一組的圖片記號拿掉（同一頁的圖可能被分到別的主題）
         source = "\n\n".join(item["text"] for item in group["items"])
-        # 原文裡的圖片記號換成圖片標籤，模型才知道每張圖原本在哪句話旁邊。不屬於這一組的記號拿掉。
-        raw = _IMAGE_MARK.sub(lambda mark: figure(mark.group(1)) if mark.group(1) in images else "", source)
-        figures = [figure(name) for name in group["images"] if f"assets/{name}\"" not in raw]
+        source = _IMAGE_MARK.sub(lambda mark: mark.group(0) if mark.group(1) in images else "", source).strip()
+        extra = [IMAGE_MARK.format(name) for name in group["images"] if not _has_image(source, name)]
         append_only = len(old_text) > rewrite_limit(self.settings)
 
-        rule = f"【使用者指定的整理方式】\n{custom.strip()}" if level == LEVEL_CUSTOM and custom.strip() else LEVEL_RULES.get(level, LEVEL_RULES[LEVEL_DEFAULT])
-        image_note = ""
-        if figures:
-            describe = "，並在 alt 填入一句描述圖片內容的話" if self.settings.supports_images else ""
-            image_note = f"\n\n# 另外要放進筆記的圖片（原樣使用這些標籤{describe}）\n" + "\n".join(figures)
+        image_note = f"\n\n# 另外要放進筆記的圖片（原樣使用這些記號，各佔一行）\n" + "\n".join(extra) if extra else ""
         title = group["title"]
         if not old_text:
-            task = f"把下面的隨手記整理成主題「{title}」的筆記內文。\n\n# 隨手記\n{raw}{image_note}"
+            task = f"把下面的隨手記整理成主題「{title}」的筆記內文。\n\n# 隨手記\n{source}{image_note}"
         elif append_only:
-            heads = "、".join(html_to_text(head) for head in _H2.findall(old_html))
-            task = f"主題「{title}」已有筆記（小節：{heads}）。只把下面的新隨手記整理成要附加的內容，不要重複輸出舊筆記。\n\n# 新隨手記\n{raw}{image_note}"
+            heads = "、".join(_H2.findall(old_md))
+            task = f"主題「{title}」已有筆記（小節：{heads}）。只把下面的新隨手記整理成要附加的內容，不要重複輸出舊筆記。\n\n# 新隨手記\n{source}{image_note}"
         else:
-            task = (f"把「新隨手記」併入主題「{title}」的「現有筆記」，輸出合併後的完整筆記內文。現有筆記的內容與標籤必須全部保留、不要改寫；"
-                    f"新內容放進相關的小節，沒有相關小節才新增。整理程度的規定只適用於新隨手記。\n\n# 現有筆記\n{old_html}\n\n# 新隨手記\n{raw}{image_note}")
+            task = (f"把「新隨手記」併入主題「{title}」的「現有筆記」，輸出合併後的完整筆記內文。現有筆記的內容必須全部保留、不要改寫；"
+                    f"新內容放進相關的小節，沒有相關小節才新增。整理程度的規定只適用於新隨手記。\n\n# 現有筆記\n{old_marked}\n\n# 新隨手記\n{source}{image_note}")
 
-        out = strip_fence(self.chat(f"{MERGE_SYSTEM}\n\n{rule}", task, group["images"]))
-        if not _BLOCK_TAG.search(out):
-            out = markdown_to_html(out)
-        out = _H1.sub("", out).strip()
-
+        out = self._ask(level, custom, task, group["images"])
+        added = f"## {date_str()} 新增"
         fallback = False
         if not old_text:
-            html = out
+            md = out
         elif append_only:
-            html = f"{old_html}\n<h2>{date_str()} 新增</h2>\n{out}"
-        elif len(html_to_text(out)) < len(old_text) * SHRINK_RATIO or any(name not in out for name in _images_in(old_html)):
+            md = f"{old_marked}\n\n{added}\n\n{out}"
+        elif len(md_to_text(out)) < len(old_text) * SHRINK_RATIO or any(not _has_image(out, name) for name in old_originals):
             # 模型合併時疑似漏掉舊內容：不採用，保留舊筆記並把新內容原文附加。
-            html = f"{old_html}\n<h2>{date_str()} 新增</h2>\n{markdown_to_html(source, figure)}"
+            md = f"{old_marked}\n\n{added}\n\n{source}"
             fallback = True
         else:
-            html = out
+            md = out
 
-        lost = [name for name in group["images"] if name not in html]
-        if lost:
-            html += "\n" + "\n".join(figure(name) for name in lost)
-        # 圖片大小是使用者選的：模型可能漏掉 class，這裡補回去。
-        for name, size in sizes.items():
-            if size in FIGURE_SIZES and name in images:
-                html = re.sub(r'<figure[^>]*>(\s*<img[^>]*assets/' + re.escape(name) + '")', rf'<figure class="w-{size}">\1', html)
+        lost = [IMAGE_MARK.format(name) for name in group["images"] if not _has_image(md, name)]
+        md = from_markers("\n\n".join([md, *lost]), originals, allowed).strip()
 
         tags = list(dict.fromkeys([*(found["tags"] if found else []), *group["tags"]]))[:MAX_TAGS_PER_NOTE]
         return {
@@ -432,16 +369,35 @@ class Organizer:
             "summary": group["summary"] or (found["summary"] if found else ""),
             "digest": group["digest"],
             "isNew": not found,
-            "html": html,
-            "oldHtml": old_html,
+            "md": md,
+            "oldMd": old_md,
             "fallback": fallback,
             "reminders": [dict(item) for item in group.get("reminders") or [] if isinstance(item, dict)],
             "group": group,
         }
 
+    def refine(self, note: dict[str, Any], level: int = LEVEL_DEFAULT, custom: str = "") -> dict[str, Any]:
+        """把一份已經存檔的筆記（store.read_note 的結果）重新整理一次，回傳預覽用的結果（還沒寫入磁碟）。"""
+        meta = note["meta"]
+        old_md = note["md"]
+        if not md_to_text(old_md) and not IMAGE_MD.search(old_md):
+            raise ModelError("這份筆記還沒有內容，沒有東西可以整理。")
+        marked, originals = to_markers(old_md)
+        task = (f"下面是主題「{meta['title']}」目前的筆記，使用者可能自己加了一些還沒整理的內容。"
+                f"依整理程度的規定把整份筆記重新整理一次，輸出整理後的完整筆記內文。\n\n# 目前的筆記\n{marked}")
+        out = self._ask(level, custom, task, list(originals))
+        fallback = False
+        shrunk = level <= LEVEL_KEEPS_EVERYTHING and len(md_to_text(out)) < len(md_to_text(old_md)) * SHRINK_RATIO
+        if not md_to_text(out) or shrunk:
+            out, fallback = marked, True  # 模型疑似漏掉內容：不採用
+        lost = [IMAGE_MARK.format(name) for name in originals if not _has_image(out, name)]
+        md = from_markers("\n\n".join([out, *lost]), originals, set(originals)).strip()
+        return {"rel": note["rel"], "title": meta["title"], "category": meta["category"], "tags": meta["tags"], "summary": meta["summary"],
+                "digest": "重新整理整份筆記", "isNew": False, "md": md, "oldMd": old_md, "fallback": fallback, "reminders": [], "group": None, "refine": True}
+
     def run(self, pages: list[dict[str, Any]], level: int = LEVEL_DEFAULT, custom: str = "", on_progress: Progress | None = None) -> dict[str, Any]:
         progress = on_progress or (lambda _payload: None)
-        pages = [page for page in pages if page["text"].strip() or page["images"]]
+        pages = [page for page in pages if page["md"].strip()]
         if not pages:
             raise ModelError("沒有可以整理的內容。先在隨手記寫點東西。")
         progress({"message": f"正在看 {len(pages)} 頁隨手記該歸到哪裡"})

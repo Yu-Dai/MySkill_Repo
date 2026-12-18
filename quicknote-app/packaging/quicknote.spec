@@ -1,9 +1,11 @@
-# PyInstaller 設定：產生 dist/QuickNote/ 資料夾（不是單一 exe，啟動較快，也較不會被防毒攔）。
-# 由 packaging/build.bat 呼叫。把整個 dist/QuickNote 資料夾交給同事，對方不需要安裝 Python。
+# PyInstaller 設定，由 packaging/build.bat 呼叫。兩種產出，對方都不需要安裝 Python：
+#   預設          dist/QuickNote/ 資料夾（裡面有 QuickNote.exe）。啟動快，也較不會被防毒攔。要把整個資料夾交給同事。
+#   build.bat onefile  dist/QuickNote.exe 單一檔案。只要給一個檔案，但每次啟動要先解開到暫存資料夾，會慢幾秒。
 # 注意：這份設定在 Linux 上試打包過（可啟動），尚未在 Windows 上實際執行過。
 import os
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
+ONEFILE = os.environ.get("QUICKNOTE_ONEFILE") == "1"
 
 
 def tree(relative):
@@ -38,10 +40,13 @@ analysis = Analysis(
     excludes=["tkinter", "pytest"],
 )
 pyz = PYZ(analysis.pure)
-exe = EXE(
-    pyz, analysis.scripts, [],
-    exclude_binaries=True, name="QuickNote",
+OPTIONS = dict(
+    name="QuickNote",
     console=False,  # 常駐系統匣的程式不需要主控台視窗
     icon=exe_icon(),
 )
-COLLECT(exe, analysis.binaries, analysis.datas, name="QuickNote")
+if ONEFILE:
+    EXE(pyz, analysis.scripts, analysis.binaries, analysis.datas, [], **OPTIONS)
+else:
+    exe = EXE(pyz, analysis.scripts, [], exclude_binaries=True, **OPTIONS)
+    COLLECT(exe, analysis.binaries, analysis.datas, name="QuickNote")

@@ -7,19 +7,19 @@ let saveTimer = null;
 let dirty = false;
 
 const page = () => pages[cur];
-const hasContent = (p) => p.text.trim() || p.images.length;
-const imagesIn = (html) => [...html.matchAll(/assets\/([\w.-]+)"/g)].map((m) => m[1]);
+const hasContent = (p) => p.md.trim();
+let drawn = 0; // 編輯器是非同步建立的：建好時要確認使用者沒有又翻頁
 
 function status(message, isError = false) {
   $('status').textContent = message;
   $('foot').classList.toggle('is-error', isError);
 }
 
-// 把編輯器的內容收進頁面：html 是原樣，text 是整理時送給 AI 的文字
+// 把編輯器的內容（Markdown）收進頁面
 function capture() {
-  const html = htmlOf(ed);
-  Object.assign(page(), { html, text: htmlToMarkdown(html, { capture: true }), images: imagesIn(html) });
-  return page();
+  const p = pages.find((x) => x.id === ed.pageId);
+  if (p) p.md = ed.getMarkdown();
+  return p;
 }
 
 async function flush() {
@@ -27,8 +27,10 @@ async function flush() {
   if (!dirty || !page() || !ed) return;
   dirty = false;
   const p = capture();
+  if (!p) return;
   try {
-    await api.updatePage(p.id, p.html, p.text);
+    await api.updatePage(p.id, p.md);
+    if (ed?.pageId === p.id) ed.loaded = p.md;
     status('已自動儲存');
   } catch (e) {
     dirty = true;
@@ -43,24 +45,33 @@ function touch() {
   saveTimer = setTimeout(flush, 500);
 }
 
+function pager() {
+  $('pager').textContent = `${cur + 1} / ${pages.length}`;
+  $('btnPrev').disabled = cur === 0;
+  $('btnNext').disabled = cur === pages.length - 1;
+}
+
 // 每一頁用自己的編輯器，復原紀錄才不會跨頁
-function render() {
+async function render() {
   const p = page();
-  hideBubble();
-  ed?.destroy();
+  const at = ++drawn;
+  const old = ed;
+  ed = null;
+  await old?.destroy();
   const host = el('div');
-  $('body').replaceChildren(host);
-  ed = mountNoteEditor(host, {
-    html: p.html,
+  const made = await mountNoteEditor(host, {
+    md: p.md,
+    blocks: false,
     placeholder: '想到什麼就寫，貼圖也可以。寫完按 Esc 收起，內容會自動儲存。',
     dataDir: () => dataDir,
     onUpdate: touch,
   });
+  if (at !== drawn) return made.destroy();
+  $('body').replaceChildren(host);
+  ed = made;
   ed.pageId = p.id;
-  ed.loaded = p.html;
-  $('pager').textContent = `${cur + 1} / ${pages.length}`;
-  $('btnPrev').disabled = cur === 0;
-  $('btnNext').disabled = cur === pages.length - 1;
+  ed.loaded = p.md;
+  pager();
   api.rememberPage(p.id);
 }
 
@@ -72,11 +83,8 @@ async function load(keepId) {
   dataDir = r.dataDir;
   cur = Math.max(0, pages.findIndex((p) => p.id === want));
   // 內容沒變就不重建編輯器，游標才不會跳掉
-  if (ed && ed.pageId === page().id && ed.loaded === page().html) {
-    $('pager').textContent = `${cur + 1} / ${pages.length}`;
-    $('btnPrev').disabled = cur === 0;
-    $('btnNext').disabled = cur === pages.length - 1;
-  } else render();
+  if (ed && ed.pageId === page().id && ed.loaded === page().md) pager();
+  else await render();
   status('');
 }
 
@@ -84,15 +92,15 @@ async function go(i) {
   if (i < 0 || i >= pages.length) return;
   await flush();
   cur = i;
-  render();
-  ed.focus();
+  await render();
+  ed?.focus();
 }
 
 async function addPage() {
   await flush();
   const p = await api.addPage();
   await load(p.id);
-  ed.focus();
+  ed?.focus();
 }
 
 async function organize(scope) {
@@ -129,7 +137,7 @@ addEventListener('blur', flush);
 $('body').addEventListener('mousedown', (e) => {
   if (e.target === $('body')) {
     e.preventDefault();
-    ed?.run('focusEnd');
+    ed?.focusEnd();
   }
 });
 
@@ -201,4 +209,4 @@ api.onDataChanged(() => {
   if (!dirty) load();
 });
 api.onProgress((p) => p.message && status(p.message));
-load().then(() => ed.focus());
+load().then(() => ed?.focus());

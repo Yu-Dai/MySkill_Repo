@@ -59,8 +59,8 @@ class Api:
         return page
 
     @_exposed()
-    def update_page(self, page_id: str, html: str, text: str) -> None:
-        self._core.store.update_page(str(page_id), html, text)
+    def update_page(self, page_id: str, md: str) -> None:
+        self._core.store.update_page(str(page_id), md)
         self._core.changed(skip=WINDOW_STICKY)  # 隨手記自己正在打字，不用通知它
 
     @_exposed()
@@ -111,6 +111,16 @@ class Api:
     @_exposed()
     def read_note(self, rel: str) -> dict[str, Any]:
         return self._core.store.read_note(str(rel))
+
+    @_exposed()
+    def note_stamp(self, rel: str) -> str:
+        """筆記檔的修改時間。頁面用它發現別的軟體改過這個檔。"""
+        return self._core.store.note_stamp(str(rel))
+
+    @_exposed(locked=False)
+    def refine(self, rel: str, options: dict[str, Any] | None = None) -> dict[str, Any]:
+        """把一份已經存檔的筆記交給 AI 重新整理，回傳預覽用的結果。"""
+        return self._core.refine(str(rel), options)
 
     @_exposed()
     def write_note(self, note: dict[str, Any]) -> str:

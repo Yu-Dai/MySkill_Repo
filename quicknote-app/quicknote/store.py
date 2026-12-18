@@ -1,17 +1,18 @@
 """資料層：全部是磁碟上的一般檔案。
 
 <筆記資料夾>/
+  notes/<分類>/<主題>.md      筆記本身：一般的 Markdown 檔，任何編輯器都能開。分類就是資料夾
+  assets/                    貼上的圖片（筆記裡寫成 ../../assets/檔名）
   pages.json                 隨手記的頁面（還沒整理的）
   reminders.json             提醒
-  assets/                    貼上的圖片
-  notes/<分類>/<主題>.html    整理後的筆記（可直接用瀏覽器開）
-  kb/<分類>/<主題>.md         給知識庫用的 Markdown，每次存檔自動同步
   archive/DATE.json          整理過的隨手記原文（永久留底）
   log.json                   整理紀錄
   undo.json                  最近一次整理的復原資料
-  .history/                  每次覆寫前的備份
+  .history/                  每次覆寫前的備份；舊版（HTML）的筆記也搬到這裡
   .trash/                    最近刪除的筆記，保留 30 天
-  _style/                    筆記檔案用的樣式（由程式寫入）
+
+筆記檔的開頭是幾行資料欄位（title、tags、summary、updated），夾在兩行 --- 之間，後面才是內文。
+別的軟體建立的 .md 沒有這幾行也沒關係：標題用檔名，分類用資料夾名稱。
 """
 from __future__ import annotations
 
@@ -25,22 +26,32 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from .htmlmd import html_to_markdown
+
 TRASH_KEEP_DAYS = 30
 LOG_KEEP = 500
 NAME_MAX_CHARS = 80
 BODY_OPEN = "<!--qn:body-->"
 BODY_CLOSE = "<!--/qn:body-->"
-_FOLDERS = ("assets", "notes", "kb", "archive", ".history", ".trash", "_style")
+_FOLDERS = ("assets", "notes", "archive", ".history", ".trash")
+NOTE_SUFFIX = ".md"
+IMG_PREFIX = "../../assets/"  # notes/<分類>/<主題>.md 相對於 assets/
+LEGACY_FOLDER = "舊版 HTML 筆記"  # .history/ 底下，放 0.5 以前的 HTML 筆記與 kb/
 _UID_CHARS = string.ascii_lowercase + string.digits
 _IMAGE_DATA_URL = re.compile(r"^data:image/(png|jpeg|gif|webp|bmp);base64,(.+)$", re.DOTALL)
 _META = re.compile(r'<meta name="qn:(\w+)" content="([^"]*)">', re.ASCII)
-_NUMBERED_SUFFIX = re.compile(r"( \(\d+\))?\.html$")
+_NUMBERED_SUFFIX = re.compile(r"( \(\d+\))?\.md$")
+_NUMBERED_STEM = re.compile(r" \(\d+\)$")
+_FRONT = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
+_FRONT_LINE = re.compile(r"^([A-Za-z_][\w-]*):[ \t]*(.*)$")
+# Markdown 的圖片：![說明](路徑 "標題")。只認放在 assets/ 的。
+IMAGE_MD = re.compile(r'!\[([^\]\n]*)\]\(<?[^)\s>]*assets/([\w.-]+)>?(?:\s+"([^"\n]*)")?\)')
 _TRASH_ID = re.compile(r"^[\w-]+$", re.ASCII)
-_ASSET_IN_HTML = re.compile(r'assets/([\w.-]+)"', re.ASCII)
+_IMAGE_MARK = re.compile(r"\[圖片: ([\w.-]+)\]")
 DUE_FORMAT = "%Y-%m-%dT%H:%M"  # 提醒時間：使用者電腦的當地時間，到分鐘
 REMINDER_TITLE_MAX_CHARS = 200
 ASSET_SWEEP_MIN_AGE = timedelta(days=1)
-IMAGE_MARK = "[圖片: {}]"  # 隨手記送給 AI 的文字裡，圖片所在位置的記號（ui/common.js 的 imageMarker 是同一個寫法）
+IMAGE_MARK = "[圖片: {}]"  # 送給 AI 的文字裡，圖片所在位置的記號
 
 
 def date_str(when: datetime | None = None) -> str:
@@ -67,87 +78,87 @@ def safe_name(text: Any) -> str:
     return name or "未命名"
 
 
-def esc_attr(text: Any) -> str:
-    value = str(text if text is not None else "")
-    value = value.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
-    return re.sub(r"\r?\n", " ", value)
-
-
 def _unesc(text: str) -> str:
     return text.replace("&quot;", '"').replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 
 
-def html_to_text(html: Any) -> str:
-    text = re.sub(r"<[^>]+>", " ", str(html or "")).replace("&nbsp;", " ")
-    return re.sub(r"\s+", " ", _unesc(text)).strip()
+def md_to_text(markdown: Any) -> str:
+    """Markdown 去掉記號後的純文字（搜尋、比長度用）。"""
+    text = IMAGE_MD.sub(" ", str(markdown or ""))
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"^\s*(#{1,6}|>+|[-*+]|\d+\.)\s+", " ", text, flags=re.MULTILINE)
+    text = re.sub(r"^\s*\|?[\s:|-]+\|?\s*$", " ", text, flags=re.MULTILINE)
+    text = re.sub(r"[*_`=~|\[\]\\]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def images_in(markdown: Any) -> list[str]:
+    """內容裡用到的圖片檔名，照出現順序，不重複。"""
+    return list(dict.fromkeys(match.group(2) for match in IMAGE_MD.finditer(str(markdown or ""))))
+
+
+def image_md(name: str, alt: str = "") -> str:
+    return f"![{alt}]({IMG_PREFIX}{name})"
 
 
 def format_note_file(meta: dict[str, Any], body: str) -> str:
-    def tag(name: str, value: Any) -> str:
-        return f'<meta name="qn:{name}" content="{esc_attr(value)}">'
+    def line(value: Any) -> str:
+        return re.sub(r"\s*\r?\n\s*", " ", str(value if value is not None else "")).strip()
 
-    title = esc_attr(meta["title"])
-    return "\n".join([
-        "<!DOCTYPE html>",
-        '<html lang="zh-Hant">',
-        "<head>",
-        '<meta charset="utf-8">',
-        f"<title>{title}</title>",
-        tag("title", meta["title"]),
-        tag("category", meta["category"]),
-        tag("tags", ",".join(meta.get("tags") or [])),
-        tag("summary", meta.get("summary", "")),
-        tag("updated", meta.get("updated", "")),
-        '<link rel="stylesheet" href="../../_style/sam-brand.css">',
-        '<link rel="stylesheet" href="../../_style/note.css">',
-        "</head>",
-        '<body class="note-file">',
-        '<article class="note">',
-        f"<h1>{title}</h1>",
-        BODY_OPEN,
-        str(body or "").strip(),
-        BODY_CLOSE,
-        "</article>",
-        "</body>",
-        "</html>",
-        "",
-    ])
+    tags = ", ".join(line(tag).replace(",", " ") for tag in meta.get("tags") or [])
+    front = ["---", f"title: {line(meta['title'])}", f"tags: [{tags}]", f"summary: {line(meta.get('summary'))}",
+             f"updated: {line(meta.get('updated'))}", "---", ""]
+    return "\n".join(front) + "\n" + str(body or "").strip() + "\n"
 
 
 def parse_note_file(raw: str) -> dict[str, Any]:
+    """回傳 meta（檔案開頭的資料欄位）與 md（內文）。沒有資料欄位的檔案整份都是內文。"""
+    raw = raw.lstrip("\ufeff")
+    meta: dict[str, Any] = {}
+    body = raw
+    front = _FRONT.match(raw)
+    if front:
+        for row in front.group(1).splitlines():
+            found = _FRONT_LINE.match(row)
+            if found:
+                value = found.group(2).strip()
+                meta[found.group(1)] = value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' and '"' not in value[1:-1] else value
+        body = raw[front.end():]
+    tags = str(meta.get("tags", "")).strip().strip("[]")
+    meta["tags"] = [tag.strip().strip("\"'") for tag in tags.split(",") if tag.strip()]
+    return {"meta": meta, "md": body.replace("\r\n", "\n").strip()}
+
+
+def _legacy_html_note(raw: str) -> dict[str, Any]:
+    """0.5 以前的筆記檔（HTML）。"""
     meta: dict[str, Any] = {name: _unesc(value) for name, value in _META.findall(raw)}
     meta["tags"] = [tag.strip() for tag in meta.get("tags", "").split(",") if tag.strip()]
     start = raw.find(BODY_OPEN)
     end = raw.rfind(BODY_CLOSE)
-    html = raw[start + len(BODY_OPEN):end].strip() if 0 <= start < end else ""
-    return {"meta": meta, "html": html}
+    return {"meta": meta, "html": raw[start + len(BODY_OPEN):end].strip() if 0 <= start < end else ""}
 
 
 def _has_content(page: dict[str, Any]) -> bool:
-    return bool(page["text"].strip() or page["images"])
+    return bool(page["md"].strip())
 
 
 def _new_page() -> dict[str, Any]:
-    return {"id": _uid(), "html": "", "text": "", "images": [], "updated": _now_iso()}
+    return {"id": _uid(), "md": "", "images": [], "updated": _now_iso()}
 
 
 def _upgrade_page(page: dict[str, Any]) -> bool:
-    """舊版的頁面只有純文字與圖片清單（圖片排在最下面）：轉成新版的 HTML，圖片接在文字後面。有改動時回傳 True。"""
-    if isinstance(page.get("html"), str):
+    """舊版的頁面（純文字加圖片清單，或 HTML 加文字版）轉成 Markdown。有改動時回傳 True。"""
+    if isinstance(page.get("md"), str):
         return False
     text = str(page.get("text") or "")
-    images = [str(name) for name in page.get("images") or []]
-    paragraphs = [part.strip() for part in re.split(r"\n{2,}", text) if part.strip()]
-    html = [f"<p>{_esc_text(part).replace(chr(10), '<br>')}</p>" for part in paragraphs]
-    html += [f'<figure><img src="../../assets/{esc_attr(name)}" alt=""></figure>' for name in images]
-    page["html"] = "\n".join(html)
-    page["text"] = "\n\n".join([text.strip(), *(IMAGE_MARK.format(name) for name in images)]).strip()
-    page["images"] = images
+    names = [str(name) for name in page.get("images") or []]
+    md = _IMAGE_MARK.sub(lambda mark: image_md(mark.group(1)), text).strip()
+    md = "\n\n".join([md, *(image_md(name) for name in names if f"assets/{name}" not in md)]).strip()
+    for key in ("html", "text"):
+        page.pop(key, None)
+    page["md"] = md
+    page["images"] = images_in(md)
     return True
-
-
-def _esc_text(text: str) -> str:
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def parse_due(value: Any) -> datetime | None:
@@ -158,24 +169,11 @@ def parse_due(value: Any) -> datetime | None:
 
 
 class Store:
-    def __init__(self, root: Path, style_from: Path | None = None) -> None:
-        """style_from 是介面資料夾（ui/）；有給就把樣式複製一份到筆記資料夾。"""
+    def __init__(self, root: Path) -> None:
         self.root = Path(root).resolve()
         for folder in _FOLDERS:
             (self.root / folder).mkdir(parents=True, exist_ok=True)
-        if style_from is not None:
-            self._install_style(style_from)
-
-    def _install_style(self, ui: Path) -> None:
-        """讓 notes/ 裡的 HTML 檔單獨用瀏覽器開也有樣式。"""
-        try:
-            shutil.copyfile(ui / "assets" / "sam-brand.css", self.path("_style", "sam-brand.css"))
-            shutil.copyfile(ui / "note.css", self.path("_style", "note.css"))
-            self.path("_style", "fonts").mkdir(exist_ok=True)
-            for font in (ui / "assets" / "fonts").iterdir():
-                shutil.copyfile(font, self.path("_style", "fonts", font.name))
-        except OSError:
-            pass  # 樣式複製失敗不影響筆記本身
+        self._migrate_legacy()
 
     def path(self, *parts: str) -> Path:
         return self.root.joinpath(*parts)
@@ -199,15 +197,11 @@ class Store:
         self._write(file, json.dumps(data, ensure_ascii=False, indent=indent))
 
     def resolve_note(self, rel: Any) -> Path:
-        """只允許存取 notes/ 內的 .html。"""
+        """只允許存取 notes/ 內的 .md。"""
         target = (self.root / str(rel)).resolve()
-        if self.path("notes") not in target.parents or target.suffix != ".html":
+        if self.path("notes") not in target.parents or target.suffix != NOTE_SUFFIX:
             raise ValueError(f"不允許的路徑：{rel}")
         return target
-
-    def kb_path(self, rel: str) -> Path:
-        inner = re.sub(r"^notes[\\/]", "", rel)
-        return self.path("kb", re.sub(r"\.html$", ".md", inner))
 
     def asset_path(self, name: str) -> Path:
         return self.path("assets", Path(str(name)).name)
@@ -215,8 +209,7 @@ class Store:
     # ---------- 隨手記頁面 ----------
 
     def list_pages(self) -> list[dict[str, Any]]:
-        """每一頁：html 是使用者寫的內容；text 是同一份內容的文字版（整理時送給 AI，圖片的位置寫成記號）；
-        images 是內容裡用到的圖片檔名。"""
+        """每一頁：md 是使用者寫的內容（Markdown）；images 是內容裡用到的圖片檔名。"""
         pages = self._read_json(self.path("pages.json"), [])
         if not isinstance(pages, list) or not pages:
             pages = [_new_page()]
@@ -239,14 +232,13 @@ class Store:
         self._save_pages(pages)
         return page
 
-    def update_page(self, page_id: str, html: Any, text: Any) -> dict[str, Any] | None:
+    def update_page(self, page_id: str, md: Any) -> dict[str, Any] | None:
         pages = self.list_pages()
         page = next((item for item in pages if item["id"] == page_id), None)
         if page is None:
             return None
-        page["html"] = str(html if html is not None else "")
-        page["text"] = str(text if text is not None else "")
-        page["images"] = list(dict.fromkeys(_ASSET_IN_HTML.findall(page["html"])))
+        page["md"] = str(md if md is not None else "")
+        page["images"] = images_in(page["md"])
         page["updated"] = _now_iso()
         self._save_pages(pages)
         return page
@@ -273,7 +265,7 @@ class Store:
             return 0
         used: set[str] = set()
         sources = [self.path("pages.json"), self.path("undo.json")]
-        for folder, pattern in (("notes", "*.html"), (".history", "*"), (".trash", "*.json"), ("archive", "*.json")):
+        for folder, pattern in (("notes", f"*{NOTE_SUFFIX}"), (".history", "*"), (".trash", "*.json"), ("archive", "*.json")):
             sources.extend(self.path(folder).rglob(pattern))
         names = [file.name for file in files]
         for source in sources:
@@ -303,21 +295,31 @@ class Store:
 
     # ---------- 筆記 ----------
 
+    def _note_meta(self, file: Path, meta: dict[str, Any]) -> dict[str, Any]:
+        """檔名與資料夾說了算：別的軟體改了檔名或搬了資料夾，標題與分類跟著變。
+        檔案開頭的 title 只在它對得上檔名時才用（標題有檔名不能用的字元時，完整的標題只存在那裡）。"""
+        stem = file.stem
+        title = str(meta.get("title") or "").strip()
+        if not title or safe_name(title) != _NUMBERED_STEM.sub("", stem):
+            title = stem
+        return {"title": title, "category": file.parent.name, "tags": meta.get("tags") or [], "summary": str(meta.get("summary") or ""),
+                "updated": str(meta.get("updated") or "") or date_str(datetime.fromtimestamp(file.stat().st_mtime))}
+
+    def _read(self, file: Path) -> dict[str, Any]:
+        parsed = parse_note_file(file.read_text(encoding="utf-8", errors="replace"))
+        return {"meta": self._note_meta(file, parsed["meta"]), "md": parsed["md"], "stamp": str(file.stat().st_mtime_ns)}
+
     def list_notes(self) -> list[dict[str, Any]]:
         notes = []
         for category in self.path("notes").iterdir():
-            if not category.is_dir():
+            if not category.is_dir() or category.name.startswith("."):
                 continue
-            for file in category.glob("*.html"):
-                meta = parse_note_file(file.read_text(encoding="utf-8"))["meta"]
-                notes.append({
-                    "rel": f"notes/{category.name}/{file.name}",
-                    "title": meta.get("title") or file.stem,
-                    "category": meta.get("category") or category.name,
-                    "tags": meta["tags"],
-                    "summary": meta.get("summary", ""),
-                    "updated": meta.get("updated", ""),
-                })
+            for file in category.glob(f"*{NOTE_SUFFIX}"):
+                try:
+                    meta = self._read(file)["meta"]
+                except OSError:
+                    continue
+                notes.append({"rel": f"notes/{category.name}/{file.name}", **meta})
         return sorted(notes, key=lambda note: (note["category"].casefold(), note["title"].casefold()))
 
     def find_note(self, title: Any) -> dict[str, Any] | None:
@@ -325,7 +327,14 @@ class Store:
         return next((note for note in self.list_notes() if note["title"].strip().lower() == wanted), None)
 
     def read_note(self, rel: str) -> dict[str, Any]:
-        return {"rel": rel, **parse_note_file(self.resolve_note(rel).read_text(encoding="utf-8"))}
+        """meta、md（內文）、stamp（檔案的修改時間，用來發現別的軟體改過這個檔）。"""
+        return {"rel": rel, **self._read(self.resolve_note(rel))}
+
+    def note_stamp(self, rel: str) -> str:
+        try:
+            return str(self.resolve_note(rel).stat().st_mtime_ns)
+        except OSError:
+            return ""
 
     def _backup(self, rel: str) -> None:
         source = self.resolve_note(rel)
@@ -339,52 +348,37 @@ class Store:
         title = str(note.get("title") or "").strip() or "未命名"
         category = str(note.get("category") or "").strip() or "未分類"
         tags = [str(tag) for tag in note.get("tags") or []]
-        summary = str(note.get("summary") or "")
-        html = str(note.get("html") or "")
         wanted = f"notes/{safe_name(category)}/{safe_name(title)}"
         target = rel
         if not rel or _NUMBERED_SUFFIX.sub("", rel) != wanted:
-            target = f"{wanted}.html"
+            target = f"{wanted}{NOTE_SUFFIX}"
             number = 2
             while self.path(target).exists() and target != rel:
-                target = f"{wanted} ({number}).html"
+                target = f"{wanted} ({number}){NOTE_SUFFIX}"
                 number += 1
         if rel:
             self._backup(rel)
-        meta = {"title": title, "category": category, "tags": tags, "summary": summary, "updated": date_str()}
-        self._write(self.resolve_note(target), format_note_file(meta, html))
+        meta = {"title": title, "tags": tags, "summary": str(note.get("summary") or ""), "updated": date_str()}
+        self._write(self.resolve_note(target), format_note_file(meta, str(note.get("md") or "")))
         if rel and rel != target:
             self._remove_files(rel)
             self._retarget_reminders(rel, target)
-        one_line_summary = re.sub(r"\r?\n", " ", summary)
-        front = ["---", f"title: {title}", f"category: {category}", f"tags: [{', '.join(tags)}]", f"updated: {date_str()}",
-                 f"summary: {one_line_summary}", "---", "", f"# {title}", "", str(note.get("md") or html_to_text(html)).strip(), ""]
-        self._write(self.kb_path(target), "\n".join(front))
         return target
 
     def _remove_files(self, rel: str) -> None:
-        for file in (self.resolve_note(rel), self.kb_path(rel)):
-            file.unlink(missing_ok=True)
-            try:
-                file.parent.rmdir()  # 分類資料夾空了就一起拿掉；還有東西時會失敗，不用管
-            except OSError:
-                pass
-
-    def kb_body(self, rel: str) -> str | None:
-        """知識庫 Markdown 的內文（去掉開頭的資料欄位與標題）。"""
+        file = self.resolve_note(rel)
+        file.unlink(missing_ok=True)
         try:
-            text = self.kb_path(rel).read_text(encoding="utf-8")
+            file.parent.rmdir()  # 分類資料夾空了就一起拿掉；還有東西時會失敗，不用管
         except OSError:
-            return None
-        text = re.sub(r"^---\n.*?\n---\n+", "", text, count=1, flags=re.DOTALL)
-        return re.sub(r"^# .*\n+", "", text, count=1)
+            pass
 
     def relocate(self, rel: str, title: str | None = None, category: str | None = None) -> str:
         """改名或換分類：內容不動，只搬位置。"""
         note = self.read_note(rel)
         meta = note["meta"]
-        return self.write_note({"rel": rel, "title": title or meta.get("title"), "category": category or meta.get("category"),
-                                "tags": meta["tags"], "summary": meta.get("summary", ""), "html": note["html"], "md": self.kb_body(rel)})
+        return self.write_note({"rel": rel, "title": title or meta["title"], "category": category or meta["category"],
+                                "tags": meta["tags"], "summary": meta["summary"], "md": note["md"]})
 
     def rename_category(self, old: str, new: Any) -> None:
         new = str(new or "").strip()
@@ -397,7 +391,7 @@ class Store:
         """刪除：搬到 .trash/，30 天內可以還原。"""
         note = self.read_note(rel)
         trash_id = _uid()
-        entry = {"id": trash_id, "deletedAt": _now_iso(), "meta": note["meta"], "html": note["html"], "md": self.kb_body(rel)}
+        entry = {"id": trash_id, "deletedAt": _now_iso(), "meta": note["meta"], "md": note["md"]}
         self._write_json(self.path(".trash", f"{trash_id}.json"), entry, indent=None)
         self._remove_files(rel)
 
@@ -433,8 +427,9 @@ class Store:
         while self.find_note(title):
             title = f"{meta.get('title', '')} ({number})"
             number += 1
-        rel = self.write_note({"title": title, "category": meta.get("category"), "tags": meta.get("tags"), "summary": meta.get("summary"),
-                               "html": entry.get("html"), "md": entry.get("md")})
+        # 舊版刪掉的筆記存的是 HTML
+        md = html_to_markdown(entry["html"]) if entry.get("html") else entry.get("md")
+        rel = self.write_note({"title": title, "category": meta.get("category"), "tags": meta.get("tags"), "summary": meta.get("summary"), "md": md})
         self._trash_file(trash_id).unlink(missing_ok=True)
         return rel
 
@@ -447,12 +442,50 @@ class Store:
             return []
         found = []
         for note in self.list_notes():
-            text = html_to_text(self.read_note(note["rel"])["html"])
+            text = md_to_text(self.read_note(note["rel"])["md"])
             index = text.lower().find(query)
             if index < 0 and query not in note["title"].lower():
                 continue
             found.append({**note, "snippet": "" if index < 0 else text[max(0, index - 24):index + 56]})
         return found
+
+    # ---------- 舊版資料 ----------
+
+    def _migrate_legacy(self) -> None:
+        """0.5 以前筆記存成 HTML、另外同步一份 Markdown 到 kb/。這裡把 HTML 轉成 Markdown 檔，
+        原本的 HTML 與 kb/ 搬到 .history/ 留底，不刪除。"""
+        old_notes = list(self.path("notes").rglob("*.html"))
+        legacy = self.path(".history", LEGACY_FOLDER)
+        for file in old_notes:
+            note = _legacy_html_note(file.read_text(encoding="utf-8", errors="replace"))
+            target = file.with_suffix(NOTE_SUFFIX)
+            if not target.exists():
+                meta = {"title": note["meta"].get("title") or file.stem, "tags": note["meta"]["tags"],
+                        "summary": note["meta"].get("summary", ""), "updated": note["meta"].get("updated") or date_str()}
+                self._write(target, format_note_file(meta, html_to_markdown(note["html"])))
+            keep = legacy / "notes" / file.parent.name / file.name
+            keep.parent.mkdir(parents=True, exist_ok=True)
+            file.replace(keep)
+        for name in ("kb", "_style"):
+            folder = self.path(name)
+            if not folder.is_dir():
+                continue
+            if name == "kb" and any(folder.rglob("*.md")):
+                legacy.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(folder), str(legacy / f"kb-{_stamp()}"))
+            else:
+                shutil.rmtree(folder, ignore_errors=True)
+        if not old_notes:
+            return
+
+        def fix(rel: Any) -> Any:
+            return re.sub(r"\.html$", NOTE_SUFFIX, rel) if isinstance(rel, str) else rel
+
+        for name in ("reminders.json", "log.json"):
+            items = self._read_json(self.path(name), None)
+            if isinstance(items, list):
+                self._write_json(self.path(name), [{**item, "rel": fix(item.get("rel"))} if isinstance(item, dict) else item for item in items])
+        self.path("undo.json").unlink(missing_ok=True)  # 舊格式的復原資料不能用在新檔案上
 
     # ---------- 整理：寫入、紀錄、復原 ----------
 
@@ -467,15 +500,13 @@ class Store:
         saved = []
         for item in items:
             rel = item.get("rel") or None
-            previous = previous_md = None
+            previous = None
             if rel and self.resolve_note(rel).exists():
                 previous = self.resolve_note(rel).read_text(encoding="utf-8")
-                if self.kb_path(rel).exists():
-                    previous_md = self.kb_path(rel).read_text(encoding="utf-8")
             new_rel = self.write_note(item)
             for reminder in item.get("reminders") or []:
                 self.add_reminder({**reminder, "rel": new_rel}, batch=at)
-            undo["notes"].append({"rel": new_rel, "prevRel": rel if previous is not None else None, "prev": previous, "prevMd": previous_md})
+            undo["notes"].append({"rel": new_rel, "prevRel": rel if previous is not None else None, "prev": previous})
             log.insert(0, {"at": at, "rel": new_rel, "title": item.get("title", ""), "digest": item.get("digest") or "", "isNew": previous is None})
             saved.append({"rel": new_rel, "title": item.get("title", "")})
         if done:
@@ -499,8 +530,6 @@ class Store:
             self._remove_files(note["rel"])
             if note["prev"] is not None:
                 self._write(self.resolve_note(note["prevRel"]), note["prev"])
-                if note["prevMd"] is not None:
-                    self._write(self.kb_path(note["prevRel"]), note["prevMd"])
         self._save_pages(undo["pages"] + [page for page in self.list_pages() if _has_content(page)])
         self._save_reminders([item for item in self.list_reminders() if item.get("batch") != undo["at"]])
         log = [entry for entry in self._read_json(self.path("log.json"), []) if entry.get("at") != undo["at"]]

@@ -1,4 +1,4 @@
-// 所有視窗共用：圖示、自訂控制項（下拉、對話框、通知）、筆記內容的過濾與轉換、編輯工具列。
+// 所有視窗共用：圖示、自訂控制項（下拉、對話框、通知）、提醒時間的讀寫。
 // 依 sam-brand 規範：不用瀏覽器原生控制項，圖示一律用 SVG。
 
 const LEVEL_NAMES = { 1: '只排版歸類', 2: '修正語句', 3: '濃縮改寫', 4: '可自行補充', 5: '自訂 Prompt' };
@@ -25,6 +25,7 @@ const ICONS = {
   redo: '<path d="M16 5l4 4-4 4"/><path d="M20 9H10a5 5 0 000 10h3"/>',
   sidebar: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9.5 5v14"/>',
   trash: '<path d="M5 7h14M10 7V4.5h4V7M7 7l1 12.5h8L17 7"/>',
+  spark: '<path d="M12 4l1.8 4.7L18.5 10.5l-4.7 1.8L12 17l-1.8-4.7L5.5 10.5l4.7-1.8L12 4z"/><path d="M18.5 15.5v4M16.5 17.5h4"/>',
 };
 function icon(name) {
   return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
@@ -223,162 +224,6 @@ function formatDue(due) {
   const near = { '-1': '昨天', 0: '今天', 1: '明天', 2: '後天' }[days];
   const year = d.getFullYear() === today.getFullYear() ? '' : `${d.getFullYear()}/`;
   return `${near || `${year}${d.getMonth() + 1}/${d.getDate()}（${WEEKDAYS[d.getDay()]}）`} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-}
-
-// ---------- 筆記內容：只允許固定的一組元件 ----------
-const ALLOWED = {
-  H2: [], H3: [], P: [], UL: ['todo'], OL: [], LI: ['done'], TABLE: [], THEAD: [], TBODY: [], TR: [], TH: [], TD: [],
-  PRE: [], CODE: [], STRONG: [], EM: [], MARK: ['hl-green', 'hl-blue'], BR: [], FIGURE: ['w-s', 'w-m', 'w-l'], FIGCAPTION: [], IMG: [], A: [],
-  DETAILS: [], SUMMARY: [], ASIDE: ['callout', 'warn', 'key', 'ai'],
-  SPAN: ['c-red', 'c-blue', 'c-green', 'c-orange', 'c-gray', 's-large', 's-small'],
-};
-const DROP = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'LINK', 'META', 'TITLE', 'HEAD', 'SVG', 'FORM', 'INPUT', 'BUTTON', 'TEXTAREA', 'H1']);
-const BLOCKS = new Set(['H2', 'H3', 'P', 'UL', 'OL', 'TABLE', 'PRE', 'FIGURE', 'DETAILS', 'ASIDE']);
-
-// 存檔與顯示前都會經過這裡。不在名單上的標籤、屬性、class 一律拿掉。
-function sanitize(html) {
-  const box = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html').body;
-  const walk = (node) => {
-    for (const e of [...node.children]) {
-      if (DROP.has(e.tagName.toUpperCase())) {
-        e.remove();
-        continue;
-      }
-      let cur = e;
-      if (e.tagName === 'B' || e.tagName === 'I') {
-        cur = document.createElement(e.tagName === 'B' ? 'strong' : 'em');
-        cur.append(...e.childNodes);
-        e.replaceWith(cur);
-      }
-      walk(cur);
-      const classes = ALLOWED[cur.tagName];
-      if (!classes) {
-        // 區塊容器（div 等）拆掉外殼，行內的直接攤平
-        cur.replaceWith(...cur.childNodes);
-        continue;
-      }
-      const keep = [...cur.classList].filter((c) => classes.includes(c));
-      if (cur.tagName === 'SPAN' && !keep.length) {
-        cur.replaceWith(...cur.childNodes);
-        continue;
-      }
-      const src = cur.tagName === 'IMG' ? cur.dataset.src || cur.getAttribute('src') || '' : '';
-      const alt = cur.getAttribute('alt') || '';
-      const href = cur.getAttribute('href') || '';
-      for (const a of [...cur.attributes]) cur.removeAttribute(a.name);
-      if (keep.length) cur.className = keep.join(' ');
-      if (cur.tagName === 'IMG') {
-        if (!/^\.\.\/\.\.\/assets\/[\w.-]+$/.test(src)) {
-          cur.remove();
-          continue;
-        }
-        cur.setAttribute('src', src);
-        cur.setAttribute('alt', alt);
-      }
-      if (cur.tagName === 'A') {
-        if (/^https?:\/\//i.test(href)) cur.setAttribute('href', href);
-        else cur.replaceWith(...cur.childNodes);
-      }
-    }
-  };
-  walk(box);
-  // 最外層散落的文字與行內元素包成段落；落單的圖片包成 figure
-  let run = null;
-  for (const n of [...box.childNodes]) {
-    const isBlock = n.nodeType === 1 && BLOCKS.has(n.tagName);
-    if (isBlock) {
-      run = null;
-      if (n.tagName === 'FIGURE' && !n.querySelector('img')) n.remove();
-      continue;
-    }
-    if (n.nodeType === 1 && n.tagName === 'IMG') {
-      const f = document.createElement('figure');
-      n.replaceWith(f);
-      f.append(n);
-      run = null;
-      continue;
-    }
-    if (n.nodeType !== 1 && !n.textContent.trim()) {
-      if (!run) n.remove();
-      continue;
-    }
-    if (!run) {
-      run = document.createElement('p');
-      n.replaceWith(run);
-    }
-    run.append(n);
-  }
-  for (const e of box.querySelectorAll('p, h2, h3, li')) if (!e.textContent.trim() && !e.querySelector('img')) e.remove();
-  return [...box.children].map((n) => n.outerHTML).join('\n');
-}
-
-// ---------- HTML → Markdown ----------
-// 預設是給知識庫用的 Markdown。capture 為 true 時是隨手記送給 AI 的文字：
-// 螢光寫成 ==重點==，圖片寫成 [圖片: 檔名]（留在原本的位置，AI 才知道圖片在哪句話旁邊）。
-const imageMarker = (img) => `[圖片: ${(img.getAttribute('src') || '').split('/').pop()}]`;
-function htmlToMarkdown(html, { capture = false } = {}) {
-  const root = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html').body;
-  const inline = (node) =>
-    [...node.childNodes]
-      .map((n) => {
-        if (n.nodeType === 3) return n.textContent.replace(/\s+/g, ' ');
-        if (n.nodeType !== 1) return '';
-        const t = inline(n);
-        switch (n.tagName) {
-          case 'STRONG': return t.trim() ? `**${t.trim()}**` : '';
-          case 'EM': return t.trim() ? `*${t.trim()}*` : '';
-          case 'MARK': return !t.trim() ? '' : capture ? `==${t.trim()}==` : `**${t.trim()}**`;
-          case 'CODE': return '`' + n.textContent + '`';
-          case 'A': return `[${t}](${n.getAttribute('href')})`;
-          case 'BR': return '\n';
-          case 'IMG': return capture ? imageMarker(n) : `![${n.getAttribute('alt') || '圖片'}](${n.getAttribute('src')})`;
-          case 'UL': case 'OL': return '\n' + list(n, 1);
-          default: return t;
-        }
-      })
-      .join('');
-  const list = (node, depth) =>
-    [...node.children]
-      .filter((li) => li.tagName === 'LI')
-      .map((li, i) => {
-        const mark = node.tagName === 'OL' ? `${i + 1}.` : node.classList.contains('todo') ? (li.classList.contains('done') ? '- [x]' : '- [ ]') : '-';
-        return `${'  '.repeat(depth)}${mark} ${inline(li).trim().replace(/\n(?! )/g, '\n' + '  '.repeat(depth + 1))}`;
-      })
-      .join('\n');
-  const cell = (c) => inline(c).trim().replace(/\|/g, '\\|').replace(/\n/g, ' ');
-  const block = (n) => {
-    switch (n.tagName) {
-      case 'H2': return `## ${inline(n).trim()}`;
-      case 'H3': return `### ${inline(n).trim()}`;
-      case 'P': return inline(n).trim();
-      case 'UL': case 'OL': return list(n, 0);
-      case 'PRE': return '```\n' + n.textContent.replace(/\n$/, '') + '\n```';
-      case 'TABLE': {
-        const rows = [...n.querySelectorAll('tr')].map((r) => [...r.children].map(cell));
-        if (!rows.length) return '';
-        const head = `| ${rows[0].join(' | ')} |\n| ${rows[0].map(() => '---').join(' | ')} |`;
-        return [head, ...rows.slice(1).map((r) => `| ${r.join(' | ')} |`)].join('\n');
-      }
-      case 'FIGURE': {
-        const img = n.querySelector('img');
-        const cap = n.querySelector('figcaption');
-        if (capture) return [img ? imageMarker(img) : '', cap ? inline(cap).trim() : ''].filter(Boolean).join('\n');
-        return [img ? `![${img.getAttribute('alt') || '圖片'}](${img.getAttribute('src')})` : '', cap ? `*${inline(cap).trim()}*` : ''].filter(Boolean).join('\n');
-      }
-      case 'ASIDE': {
-        const kind = n.classList.contains('ai') ? 'AI 補充' : n.classList.contains('warn') ? '注意' : n.classList.contains('key') ? '結論' : '提示';
-        return [`> [!${kind}]`, ...blocks(n).split('\n').map((l) => `> ${l}`)].join('\n');
-      }
-      case 'DETAILS': {
-        const sum = n.querySelector('summary');
-        const rest = [...n.children].filter((c) => c !== sum).map(block).filter(Boolean).join('\n\n');
-        return `**${sum ? inline(sum).trim() : '詳細內容'}**\n\n${rest}`;
-      }
-      default: return inline(n).trim();
-    }
-  };
-  const blocks = (node) => [...node.children].map(block).filter(Boolean).join('\n\n');
-  return blocks(root).trim();
 }
 
 document.addEventListener('DOMContentLoaded', () => hydrateIcons());

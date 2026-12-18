@@ -55,7 +55,7 @@ class AppCore:
 
     @staticmethod
     def _make_store(settings: Settings) -> Store:
-        return Store(settings.notes_path(), paths.ui_dir())
+        return Store(settings.notes_path())
 
     def start(self) -> None:
         """視窗都建立好之後呼叫。"""
@@ -209,6 +209,17 @@ class AppCore:
         def work() -> dict[str, Any]:
             self.broadcast(EVENT_PROGRESS, {"message": f"正在重新整理：{group.get('title', '')}"})
             return self._organizer().merge(group, level, custom)
+
+        return self._guarded(work)
+
+    def refine(self, rel: str, options: Any) -> dict[str, Any]:
+        level, custom = self._options(options)
+
+        def work() -> dict[str, Any]:
+            with self.lock:
+                note = self.store.read_note(rel)
+            self.broadcast(EVENT_PROGRESS, {"message": f"正在重新整理：{note['meta']['title']}"})
+            return self._organizer().refine(note, level, custom)
 
         return self._guarded(work)
 

@@ -4,13 +4,15 @@ const main = $('main');
 let lib = { notes: [], pages: [], log: [], trash: [], reminders: [], now: '', canUndo: false, dataDir: '' };
 let cfg = {};
 let view = { type: 'pending' };
-let open = null; // 目前開著的筆記：{ rel, meta, ed, dirty, timer }
+let open = null; // 目前開著的筆記：{ rel, meta, ed, dirty, timer, stamp }
 let P = null; // 整理預覽：{ results, pageIds, cur, level, custom }
 let pv = null; // 預覽畫面的編輯器
 let busy = false;
 let searchResults = null;
+let drawn = 0; // 每畫一次畫面加一。編輯器是非同步建立的，建好時要確認畫面沒有被換掉
+let closedCats = new Set(); // 側邊欄收起來的分類
 
-const hasContent = (p) => p.text.trim() || p.images.length;
+const hasContent = (p) => p.md.trim();
 const pending = () => lib.pages.filter(hasContent);
 const sameTitle = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const fail = (e) => toast(e.message || String(e), { kind: 'error' });
@@ -29,17 +31,33 @@ function setSaved(text) {
   const s = $('saveState');
   if (s) s.textContent = text;
 }
+let asking = false;
 async function flush() {
-  if (!open) return;
+  if (!open || asking) return;
   clearTimeout(open.timer);
   if (!open.dirty) return;
   open.dirty = false;
   const o = open;
   try {
-    const html = htmlOf(o.ed);
-    await api.writeNote({ rel: o.rel, title: o.meta.title, category: o.meta.category, tags: o.meta.tags, summary: o.meta.summary, html, md: htmlToMarkdown(html) });
+    // 這份筆記在開著的期間被別的軟體改過：先問要留哪一份，不要悄悄蓋掉
+    if ((await api.noteStamp(o.rel)) !== o.stamp) {
+      asking = true;
+      const mine = await showDialog({ title: '這份筆記在別的地方被改過', message: '你開著這份筆記的時候，檔案被其他軟體修改了。要用你現在畫面上的內容存檔嗎？選「改用檔案的內容」會放棄你在這裡的修改。兩種做法，被蓋掉的那一份都會留在筆記資料夾的 .history 裡。', confirmText: '用我畫面上的內容', cancelText: '改用檔案的內容' });
+      asking = false;
+      if (!mine) {
+        if (open === o) {
+          open = null;
+          await o.ed.destroy();
+          render();
+        }
+        return;
+      }
+    }
+    await api.writeNote({ rel: o.rel, title: o.meta.title, category: o.meta.category, tags: o.meta.tags, summary: o.meta.summary, md: o.ed.getMarkdown() });
+    o.stamp = await api.noteStamp(o.rel);
     if (open === o) setSaved('已儲存');
   } catch (e) {
+    asking = false;
     o.dirty = true;
     setSaved('沒有存成功');
     fail(e);
@@ -54,9 +72,9 @@ function touch() {
 }
 async function closeOpen() {
   await flush();
-  open?.ed.destroy();
+  const o = open;
   open = null;
-  hideBubble();
+  await o?.ed.destroy();
 }
 
 // 離開目前畫面前：筆記先存好；整理結果還沒存檔就先問
@@ -144,6 +162,15 @@ function categoryMenu(cat) {
   ];
 }
 
+function toggleCat(name) {
+  if (closedCats.has(name)) closedCats.delete(name);
+  else closedCats.add(name);
+  try {
+    localStorage.setItem('qn.closedCats', JSON.stringify([...closedCats]));
+  } catch {}
+  renderNav();
+}
+
 function renderNav() {
   const nav = $('nav');
   nav.textContent = '';
@@ -166,7 +193,10 @@ function renderNav() {
   for (const note of lib.notes) {
     if (note.category !== cat) {
       const name = (cat = note.category);
-      const head = el('div', { class: 'nav-group', textContent: name });
+      const shut = closedCats.has(name);
+      const count = lib.notes.filter((x) => x.category === name).length;
+      const head = el('button', { class: 'nav-group' + (shut ? ' is-shut' : ''), 'aria-expanded': String(!shut), 'data-tip': shut ? '展開這個分類' : '收起這個分類', onclick: () => toggleCat(name) },
+        el('span', { html: icon(shut ? 'right' : 'down') }), el('span', { class: 't', textContent: name }), shut ? el('small', { textContent: count }) : null);
       head.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         showMenu({ x: e.clientX, y: e.clientY }, categoryMenu(name));
@@ -185,6 +215,7 @@ function renderNav() {
       });
       nav.append(head);
     }
+    if (closedCats.has(cat)) continue;
     const item = navItem(view.type === 'note' && view.rel === note.rel, null, note.title, el('small', { textContent: note.updated.slice(5) }), () => go({ type: 'note', rel: note.rel }));
     item.draggable = true;
     item.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/qn-note', note.rel));
@@ -209,9 +240,10 @@ function frame({ title, meta, actions = [], band, notice, body, foot }) {
 const center = (...kids) => el('div', { class: 'center' }, ...kids);
 
 function render() {
-  hideBubble();
+  drawn += 1;
   pv?.destroy();
   pv = null;
+  for (const box of main.querySelectorAll('.note-view')) box.dispose?.(); // 唯讀內容用的編輯器一併收掉
   renderNav();
   if (view.type === 'working') return frame({ title: '整理中', body: center(el('span', { class: 'spinner' }), el('h2', { id: 'workMsg', textContent: view.message || '正在整理' }), el('p', { textContent: '視內容多寡，可能需要一兩分鐘。' })) });
   if (view.type === 'preview' && P) return renderPreview();
@@ -235,7 +267,7 @@ function renderPending() {
   list.forEach((p) => {
     const card = el('div', { class: 'card' },
       el('div', { class: 'card-head' }, el('span', { class: 'grow', textContent: `第 ${lib.pages.indexOf(p) + 1} 頁` }), el('button', { class: 'btn btn-sm', textContent: '只整理這一頁', onclick: () => startOrganize({ scope: 'page', pageId: p.id }) })),
-      renderNoteHtml(p.html, lib.dataDir)
+      renderNoteMd(p.md, lib.dataDir)
     );
     box.append(card);
   });
@@ -284,8 +316,10 @@ async function startOrganize({ scope, pageId }) {
 
 // 目前這一份在畫面上的內容先收起來，切換分頁或存檔前呼叫
 function stash() {
-  if (pv && P) P.results[P.cur].edited = htmlOf(pv);
+  if (pv && P) P.results[P.cur].edited = pv.getMarkdown();
 }
+// 重新產生一份整理結果：隨手記整理出來的用原本那一組內容再併一次；「AI 重新整理」的就再整理一次那份筆記
+const again = (r, options, group) => (r.refine ? api.refine(r.srcRel || r.rel, options) : api.remerge(group || { ...r.group, reminders: r.reminders || [] }, options));
 const anyDirty = () => P.results.some((r) => r.dirty);
 const confirmRedo = () => !anyDirty() || showDialog({ title: '重新整理會蓋掉你的修改', message: '你在預覽裡改過的文字會被新的整理結果取代。', confirmText: '重新整理', danger: true });
 
@@ -293,7 +327,7 @@ async function redo(index, group) {
   stash();
   const keep = P;
   try {
-    const r = await work(`正在重新整理：${group.title}`, () => api.remerge(group, { level: keep.level, custom: keep.custom }));
+    const r = await work(`正在重新整理：${group.title}`, () => again(keep.results[index] || {}, { level: keep.level, custom: keep.custom }, group));
     keep.results[index] = r;
   } catch (e) {
     fail(e);
@@ -312,7 +346,7 @@ async function retarget(title, category) {
     // 這次整理裡已經有同一個主題：兩份合成一份
     const o = P.results[other];
     const group = { ...o.group, items: [...o.group.items, ...r.group.items], images: [...o.group.images, ...r.group.images],
-      reminders: [...(o.reminders || []), ...(r.reminders || [])], sizes: { ...o.group.sizes, ...r.group.sizes } };
+      reminders: [...(o.reminders || []), ...(r.reminders || [])], originals: { ...o.group.originals, ...r.group.originals } };
     P.results.splice(P.cur, 1);
     P.cur = other > P.cur ? other - 1 : other;
     return redo(P.cur, group);
@@ -333,7 +367,7 @@ async function changeLevel(level) {
   try {
     await work('正在用新的方式重新整理', async () => {
       // 提醒帶著走：使用者在預覽裡改過的時間與勾選不能因為重新整理而不見
-      for (let i = 0; i < keep.results.length; i++) keep.results[i] = await api.remerge({ ...keep.results[i].group, reminders: keep.results[i].reminders || [] }, { level: keep.level, custom: keep.custom });
+      for (let i = 0; i < keep.results.length; i++) keep.results[i] = await again(keep.results[i], { level: keep.level, custom: keep.custom });
     });
   } catch (e) {
     fail(e);
@@ -355,7 +389,7 @@ async function saveAsNew() {
   if (!v || !v.title) return;
   if (lib.notes.some((n) => sameTitle(n.title, v.title)) || P.results.some((x, i) => i !== P.cur && sameTitle(x.title, v.title))) return toast(`已經有一份叫「${v.title}」的筆記，請換個名稱。`, { kind: 'error' });
   stash();
-  Object.assign(r, { rel: null, title: v.title, category: v.category || r.category, isNew: true, saveAs: true, oldHtml: '' });
+  Object.assign(r, { srcRel: r.srcRel || r.rel, rel: null, title: v.title, category: v.category || r.category, isNew: true, saveAs: true, oldMd: '' });
   render();
 }
 
@@ -398,29 +432,36 @@ function renderPreview() {
     } })));
     band.append(tabs);
   }
-  band.append(el('span', { class: 'lbl', textContent: '歸到' }), topic.el, el('span', { class: 'badge' + (r.isNew ? ' is-new' : ''), textContent: r.saveAs ? '另存成新筆記' : r.isNew ? '新主題' : '併入現有筆記' }), el('span', { class: 'lbl', textContent: r.category }),
+  band.append(...(r.refine ? [el('span', { class: 'lbl', textContent: r.title })] : [el('span', { class: 'lbl', textContent: '歸到' }), topic.el]),
+    el('span', { class: 'badge' + (r.isNew ? ' is-new' : ''), textContent: r.saveAs ? '另存成新筆記' : r.refine ? '重新整理整份筆記' : r.isNew ? '新主題' : '併入現有筆記' }), el('span', { class: 'lbl', textContent: r.category }),
     // 提醒區塊在筆記下方，這裡放一個捷徑，免得沒看到
     r.reminders?.length ? el('button', { class: 'btn btn-sm', html: icon('bell'), onclick: () => document.querySelector('.rem-box')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, `找到 ${r.reminders.length} 筆提醒，存檔前請確認`) : null,
     el('span', { class: 'grow' }), el('span', { class: 'lbl', textContent: '整理方式' }), level.el);
 
   const host = el('div');
-  const msg = r.saveAs ? '會存成獨立的新筆記，原本的筆記不動。可以直接點進去修改。' : r.isNew ? '這是新主題，內容全部是這次整理出來的。可以直接點進去修改。' : '綠色是這次新增的內容。可以直接點進去修改，按右鍵有更多功能。';
+  const msg = r.saveAs ? '會存成獨立的新筆記，原本的筆記不動。可以直接點進去修改。' : r.isNew ? '這是新主題，內容全部是這次整理出來的。可以直接點進去修改。'
+    : r.refine ? '這是 AI 重新整理後的樣子，左邊有綠線的是改過的段落。存檔前可以直接修改；不滿意就取消，原本的筆記不會變。' : '左邊有綠線的是這次新增或改過的段落。可以直接點進去修改。';
   frame({
     title: '整理結果',
     meta: many ? `${P.results.length} 份筆記` : '',
     band,
-    notice: r.fallback ? 'AI 合併時漏了原本筆記的內容，所以沒有採用它的版本。原本的筆記保持不變，新內容以原文附在最後，你可以自己調整位置。' : '',
+    notice: !r.fallback ? '' : r.refine ? 'AI 整理後的內容比原本少了很多，可能漏掉東西，所以沒有採用。下面是原本的筆記，可以換一種整理方式再試。'
+      : 'AI 合併時漏了原本筆記的內容，所以沒有採用它的版本。原本的筆記保持不變，新內容以原文附在最後，你可以自己調整位置。',
     body: el('div', {}, el('div', { class: 'sheet' }, el('div', { class: 'note' }, el('h1', { textContent: r.title })), host), reminderBox(r)),
     foot: el('div', { class: 'footbar' }, el('span', { class: 'msg', textContent: msg }),
       el('button', { class: 'btn', textContent: '取消，先不整理', onclick: () => {
+        view = r.refine ? { type: 'note', rel: r.srcRel || r.rel } : { type: 'pending' };
         P = null;
-        view = { type: 'pending' };
         render();
       } }),
       r.isNew ? null : el('button', { class: 'btn', textContent: '另存成新筆記', onclick: saveAsNew }),
       el('button', { class: 'btn btn-primary', textContent: many ? `全部存檔（${P.results.length} 份）` : '存檔', onclick: () => commit().catch(fail) })),
   });
-  pv = mountEditor(host, { html: r.edited ?? r.html, oldHtml: r.oldHtml, onUpdate: () => (r.dirty = true) });
+  const at = drawn;
+  mountEditor(host, { md: r.edited ?? r.md, oldMd: r.oldMd, topBar: true, onUpdate: () => (r.dirty = true) }).then((ed) => {
+    if (at === drawn) pv = ed;
+    else ed.destroy();
+  }).catch(fail);
 }
 
 // AI 從隨手記裡找到的日程與待辦。勾選的才會在存檔時加入提醒，時間與內容可以先改。
@@ -454,7 +495,7 @@ async function commit() {
   stash();
   const items = [];
   for (const r of P.results) {
-    const html = r.edited ?? sanitize(r.html);
+    const md = r.edited ?? r.md;
     const reminders = [];
     for (const m of (r.reminders || []).filter(reminderOn)) {
       const due = parseDueInput(m.dueText ?? dueInput(m.due));
@@ -465,7 +506,7 @@ async function commit() {
       }
       reminders.push({ title: m.title.trim(), due, source: m.source || '' });
     }
-    items.push({ rel: r.rel, title: r.title, category: r.category, tags: r.tags, summary: r.summary, digest: r.digest, html, md: htmlToMarkdown(html), reminders });
+    items.push({ rel: r.rel, title: r.title, category: r.category, tags: r.tags, summary: r.summary, digest: r.digest, md, reminders });
   }
   const count = items.reduce((n, item) => n + item.reminders.length, 0);
   const saved = await api.commit(items, P.pageIds);
@@ -605,7 +646,7 @@ async function copyNote(rel) {
   try {
     if (open?.rel === rel) await flush();
     const n = await api.readNote(rel);
-    await navigator.clipboard.writeText(`# ${n.meta.title}\n\n${htmlToMarkdown(sanitize(n.html))}`);
+    await navigator.clipboard.writeText(`# ${n.meta.title}\n\n${n.md}`);
     toast('已複製成 Markdown 文字');
   } catch (e) {
     fail(e);
@@ -613,6 +654,7 @@ async function copyNote(rel) {
 }
 
 async function renderNoteView(rel) {
+  const at = ++drawn;
   if (open) await closeOpen();
   let note;
   try {
@@ -621,32 +663,75 @@ async function renderNoteView(rel) {
     view = { type: 'pending' };
     return render();
   }
-  if (view.rel !== rel) return; // 讀檔期間使用者已經切到別的畫面
+  if (at !== drawn || view.rel !== rel) return; // 讀檔期間使用者已經切到別的畫面
   const meta = { ...lib.notes.find((n) => n.rel === rel), ...note.meta };
   const host = el('div');
   const sheet = el('div', { class: 'sheet' }, el('div', { class: 'note' }, el('h1', { textContent: meta.title })), meta.tags?.length ? el('div', { class: 'tags' }, ...meta.tags.map((t) => el('span', { class: 'tag', textContent: t }))) : null, host);
 
-  const undoBtn = el('button', { class: 'iconbtn', 'aria-label': '復原', 'data-tip': '復原 Ctrl+Z', html: icon('undo'), onclick: () => open?.ed.run('undo') });
-  const redoBtn = el('button', { class: 'iconbtn', 'aria-label': '重做', 'data-tip': '重做 Ctrl+Y', html: icon('redo'), onclick: () => open?.ed.run('redo') });
+  const undoBtn = el('button', { class: 'iconbtn', 'aria-label': '復原', 'data-tip': '復原 Ctrl+Z', html: icon('undo'), disabled: true, onclick: () => open?.ed.undo() });
+  const redoBtn = el('button', { class: 'iconbtn', 'aria-label': '重做', 'data-tip': '重做 Ctrl+Y', html: icon('redo'), disabled: true, onclick: () => open?.ed.redo() });
+  const refineBtn = el('button', { class: 'btn btn-sm', 'data-tip': '把這份筆記目前的內容交給 AI 再整理一次，存檔前可以先看結果', html: icon('spark'), onclick: () => startRefine(rel) }, 'AI 重新整理');
   const more = el('button', { class: 'iconbtn', 'aria-label': '更多動作', 'aria-haspopup': 'menu', html: icon('more') });
   more.addEventListener('click', () => showMenu(more, noteMenu(meta).slice(1), { align: 'right' }));
   frame({
     title: meta.category,
     meta: `更新於 ${meta.updated || ''}`,
-    actions: [el('span', { class: 'save-state', id: 'saveState', role: 'status' }), undoBtn, redoBtn, more],
+    actions: [el('span', { class: 'save-state', id: 'saveState', role: 'status' }), refineBtn, undoBtn, redoBtn, more],
     body: sheet,
   });
-  const ed = mountEditor(host, {
-    html: note.html,
-    placeholder: '直接開始打字。行首打 ## 加空白是小節，- 加空白是清單，[ ] 加空白是待辦。按右鍵有更多功能。',
-    onUpdate: () => {
-      touch();
-      undoBtn.disabled = !ed.can('undo');
-      redoBtn.disabled = !ed.can('redo');
-    },
-  });
-  undoBtn.disabled = redoBtn.disabled = true;
-  open = { rel, meta, ed, dirty: false, timer: null };
+  let ed;
+  try {
+    ed = await mountEditor(host, {
+      md: note.md,
+      topBar: true,
+      placeholder: '直接開始打字。打 / 可以叫出選單，插入標題、清單、表格、圖片。',
+      onUpdate: () => {
+        touch();
+        undoBtn.disabled = !ed.canUndo();
+        redoBtn.disabled = !ed.canRedo();
+      },
+    });
+  } catch (e) {
+    return fail(e);
+  }
+  if (at !== drawn || view.rel !== rel) return ed.destroy();
+  open = { rel, meta, ed, dirty: false, timer: null, stamp: note.stamp };
+}
+
+// 把已經存檔的筆記交給 AI 再整理一次：結果先進預覽，存檔才會蓋掉原本的
+async function startRefine(rel) {
+  if (busy) return toast('上一次整理還在進行。');
+  if (!(await leaveOk())) return;
+  try {
+    const r = await work('正在重新整理這份筆記', () => api.refine(rel, { level: cfg.level, custom: cfg.customPrompt }));
+    P = { results: [r], pageIds: [], cur: 0, level: cfg.level, custom: cfg.customPrompt };
+    view = { type: 'preview' };
+    render();
+  } catch (e) {
+    view = { type: 'note', rel };
+    render();
+    fail(e);
+  }
+}
+
+// 回到視窗時看一下：開著的筆記如果被別的軟體改過，而且這邊沒有還沒存的修改，就重新載入
+async function checkOutside() {
+  const o = open;
+  if (!o || o.dirty || asking) return;
+  const stamp = await api.noteStamp(o.rel).catch(() => o.stamp);
+  if (open !== o || o.dirty || stamp === o.stamp) return;
+  if (!stamp) {
+    open = null;
+    await o.ed.destroy();
+    await reload();
+    view = { type: 'pending' };
+    return render();
+  }
+  open = null;
+  await o.ed.destroy();
+  await reload();
+  render();
+  toast('這份筆記在別的地方被改過，已經載入新的內容');
 }
 
 async function renameNote(note) {
@@ -694,7 +779,7 @@ async function newNote() {
     return render();
   }
   try {
-    const rel = await api.writeNote({ title: v.title, category: v.category, tags: [], summary: '', html: '', md: '' });
+    const rel = await api.writeNote({ title: v.title, category: v.category, tags: [], summary: '', md: '' });
     await reload();
     view = { type: 'note', rel };
     renderNav();
@@ -725,6 +810,7 @@ document.addEventListener('keydown', (e) => {
   }
 });
 addEventListener('blur', flush);
+addEventListener('focus', checkOutside);
 addEventListener('beforeunload', () => {
   flush();
 });
@@ -747,6 +833,7 @@ api.onCommand((cmd) => {
 
 try {
   if (localStorage.getItem('qn.sideCollapsed')) setCollapsed(true);
+  closedCats = new Set(JSON.parse(localStorage.getItem('qn.closedCats') || '[]'));
 } catch {}
 reload().then(() => {
   if (busy || P) return;

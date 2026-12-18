@@ -76,6 +76,8 @@
 
     listNotes: method('list_notes'),
     readNote: method('read_note'),
+    noteStamp: method('note_stamp'),
+    refine: method('refine'),
     writeNote: method('write_note'),
     deleteNote: method('delete_note'),
     revealNote: method('reveal_note'),

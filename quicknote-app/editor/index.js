@@ -1,355 +1,311 @@
-// 筆記編輯器：TipTap（ProseMirror）加上 QuickNote 自己的元件。
-// 打包成 ui/vendor/editor.js（npm run build:editor），畫面用 window.QNEditor 取用。
-// 這裡定義的節點與標記就是筆記允許的全部元件；貼進來的內容會被轉成這些元件。
-import { Editor, Node, Mark, Extension, mergeAttributes } from '@tiptap/core';
-import StarterKit from '@tiptap/starter-kit';
-import Table from '@tiptap/extension-table';
-import TableRow from '@tiptap/extension-table-row';
-import TableCell from '@tiptap/extension-table-cell';
-import TableHeader from '@tiptap/extension-table-header';
-import TaskList from '@tiptap/extension-task-list';
-import TaskItem from '@tiptap/extension-task-item';
-import Link from '@tiptap/extension-link';
-import Placeholder from '@tiptap/extension-placeholder';
-import { Plugin, PluginKey, Selection } from '@tiptap/pm/state';
-import { Decoration, DecorationSet } from '@tiptap/pm/view';
+// QuickNote 的編輯器：包一層 Milkdown（MIT 授權的所見即所得 Markdown 編輯器，底層是 ProseMirror 與 remark）。
+// 內容進出都是 Markdown。這裡只加 QuickNote 需要的東西：中文介面文字、畫重點（==文字==）、
+// 圖片存到筆記資料夾、標出這次整理新增的段落。
+//
+// 改完這個檔案要重新打包：npm run build:editor（產生 ui/vendor/editor.js 與 editor.css）。
+import { CrepeBuilder } from '@milkdown/crepe/builder';
+import { blockEdit } from '@milkdown/crepe/feature/block-edit';
+import { codeMirror } from '@milkdown/crepe/feature/code-mirror';
+import { cursor } from '@milkdown/crepe/feature/cursor';
+import { imageBlock } from '@milkdown/crepe/feature/image-block';
+import { linkTooltip } from '@milkdown/crepe/feature/link-tooltip';
+import { listItem } from '@milkdown/crepe/feature/list-item';
+import { placeholder } from '@milkdown/crepe/feature/placeholder';
+import { table } from '@milkdown/crepe/feature/table';
+import { toolbar } from '@milkdown/crepe/feature/toolbar';
+import { topBar } from '@milkdown/crepe/feature/top-bar';
+import { commandsCtx, editorViewCtx, parserCtx, remarkStringifyOptionsCtx } from '@milkdown/kit/core';
+import { toggleMark } from '@milkdown/kit/prose/commands';
+import { redo, redoDepth, undo, undoDepth } from '@milkdown/kit/prose/history';
+import { Plugin, PluginKey, Selection } from '@milkdown/kit/prose/state';
+import { Decoration, DecorationSet } from '@milkdown/kit/prose/view';
+import { remarkPreserveEmptyLinePlugin } from '@milkdown/kit/preset/commonmark';
+import { $command, $markSchema, $prose, $remark, $useKeymap } from '@milkdown/kit/utils';
 
-const CALLOUT_KINDS = ['tip', 'warn', 'key', 'ai'];
-const classKind = (el) => CALLOUT_KINDS.find((k) => el.classList.contains(k)) || 'tip';
+import '@milkdown/crepe/theme/common/prosemirror.css';
+import '@milkdown/crepe/theme/common/reset.css';
+import '@milkdown/crepe/theme/common/block-edit.css';
+import '@milkdown/crepe/theme/common/code-mirror.css';
+import '@milkdown/crepe/theme/common/cursor.css';
+import '@milkdown/crepe/theme/common/image-block.css';
+import '@milkdown/crepe/theme/common/link-tooltip.css';
+import '@milkdown/crepe/theme/common/list-item.css';
+import '@milkdown/crepe/theme/common/placeholder.css';
+import '@milkdown/crepe/theme/common/toolbar.css';
+import '@milkdown/crepe/theme/common/top-bar.css';
+import '@milkdown/crepe/theme/common/table.css';
 
-// 重點框：<aside class="callout [warn|key|ai]">
-const Callout = Node.create({
-  name: 'callout',
-  group: 'block',
-  content: 'block+',
-  defining: true,
-  addAttributes() {
-    return { kind: { default: 'tip', parseHTML: classKind, renderHTML: () => ({}) } };
-  },
-  parseHTML() {
-    return [{ tag: 'aside.callout' }];
-  },
-  renderHTML({ node, HTMLAttributes }) {
-    const kind = node.attrs.kind;
-    return ['aside', mergeAttributes(HTMLAttributes, { class: 'callout' + (kind === 'tip' ? '' : ' ' + kind) }), 0];
-  },
-  addCommands() {
-    return {
-      // 游標所在的區塊包成重點框；已經在框裡就換種類；kind 為 null 時拆掉外框
-      setCallout: (kind) => ({ commands, editor }) => {
-        if (editor.isActive('callout')) return kind ? commands.updateAttributes('callout', { kind }) : commands.lift('callout');
-        return kind ? commands.wrapIn('callout', { kind }) : false;
-      },
-    };
-  },
-});
+const HIGHLIGHT_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4.5l5 5L11 18H6v-5l8.5-8.5z"/><path d="M4 21h16"/></svg>';
 
-// 收合區塊：<details><summary>…</summary>…</details>。編輯時一律展開。
-const Details = Node.create({
-  name: 'details',
-  group: 'block',
-  content: 'detailsSummary block+',
-  defining: true,
-  parseHTML() {
-    return [{ tag: 'details' }];
-  },
-  renderHTML() {
-    return ['details', { open: '' }, 0];
-  },
-});
-const DetailsSummary = Node.create({
-  name: 'detailsSummary',
-  content: 'inline*',
-  defining: true,
-  parseHTML() {
-    return [{ tag: 'summary' }];
-  },
-  renderHTML() {
-    return ['summary', 0];
-  },
-});
+// ---------- 畫重點：==文字== ----------
+// Markdown 本身沒有這個寫法（Obsidian、Typora 等軟體有），所以自己加：讀檔時把 ==…== 包成 mark，存檔時寫回 ==…==。
+const isText = (node) => node && node.type === 'text';
 
-// 圖片：<figure><img src alt><figcaption>…</figcaption></figure>。src 存相對路徑，顯示時換成實際位置。
-// 顯示寬度是固定的幾種（<figure class="w-s">：小、w-m：中、w-l：大），沒有 class 就是原本的寬度。
-const FIGURE_SIZES = ['s', 'm', 'l'];
-const Figure = Node.create({
-  name: 'figure',
-  group: 'block',
-  atom: true,
-  draggable: true,
-  addOptions() {
-    return { resolve: (src) => src };
-  },
-  addAttributes() {
-    return { src: { default: '' }, alt: { default: '' }, caption: { default: '' }, size: { default: '' } };
-  },
-  parseHTML() {
-    const read = (img, cap, box) => ({
-      src: img.dataset.src || img.getAttribute('src') || '',
-      alt: img.getAttribute('alt') || '',
-      caption: cap ? cap.textContent : '',
-      size: (box && FIGURE_SIZES.find((v) => box.classList.contains('w-' + v))) || '',
-    });
-    return [
-      { tag: 'figure', getAttrs: (el) => (el.querySelector('img') ? read(el.querySelector('img'), el.querySelector('figcaption'), el) : false) },
-      { tag: 'img[src]', getAttrs: (el) => read(el, null, null) },
-    ];
-  },
-  renderHTML({ node }) {
-    const { src, alt, caption, size } = node.attrs;
-    const img = ['img', { src: this.options.resolve(src), 'data-src': src, alt }];
-    const box = FIGURE_SIZES.includes(size) ? { class: 'w-' + size } : {};
-    return caption ? ['figure', box, img, ['figcaption', caption]] : ['figure', box, img];
-  },
-});
-
-// 待辦：<ul class="todo"><li class="done">
-const TodoList = TaskList.extend({
-  parseHTML() {
-    return [{ tag: 'ul.todo', priority: 60 }];
-  },
-  renderHTML({ HTMLAttributes }) {
-    return ['ul', mergeAttributes(HTMLAttributes, { class: 'todo' }), 0];
-  },
-});
-const TodoItem = TaskItem.extend({
-  addAttributes() {
-    return { checked: { default: false, keepOnSplit: false, parseHTML: (el) => el.classList.contains('done'), renderHTML: () => ({}) } };
-  },
-  parseHTML() {
-    return [{ tag: 'ul.todo > li', priority: 60 }];
-  },
-  renderHTML({ node, HTMLAttributes }) {
-    return ['li', mergeAttributes(HTMLAttributes, node.attrs.checked ? { class: 'done' } : {}), 0];
-  },
-  // 不用內建的原生勾選框：方框由樣式表畫，點擊在下面的 plugin 處理
-  addNodeView() {
-    return ({ node }) => {
-      const dom = document.createElement('li');
-      const type = node.type;
-      if (node.attrs.checked) dom.className = 'done';
-      return {
-        dom,
-        contentDOM: dom,
-        update(next) {
-          if (next.type !== type) return false;
-          dom.className = next.attrs.checked ? 'done' : '';
-          return true;
-        },
-      };
-    };
-  },
-  addProseMirrorPlugins() {
-    return [
-      new Plugin({
-        key: new PluginKey('todoClick'),
-        props: {
-          handleClickOn: (view, _pos, node, nodePos, event) => {
-            if (node.type.name !== this.name) return false;
-            const dom = view.nodeDOM(nodePos);
-            if (!dom || event.clientX > dom.getBoundingClientRect().left + 26) return false;
-            view.dispatch(view.state.tr.setNodeMarkup(nodePos, undefined, { ...node.attrs, checked: !node.attrs.checked }));
-            return true;
-          },
-        },
-      }),
-    ];
-  },
-});
-
-// 以 class 表示的文字樣式：顏色、大小、螢光。值是固定的幾種，外觀由樣式表決定。
-function classMark(name, tag, prefix, values, fallback) {
-  return Mark.create({
-    name,
-    addAttributes() {
-      return { value: { default: fallback, parseHTML: (el) => values.find((v) => el.classList.contains(prefix + v)) || fallback, renderHTML: () => ({}) } };
-    },
-    parseHTML() {
-      return fallback ? [{ tag }] : values.map((v) => ({ tag: `${tag}.${prefix}${v}` }));
-    },
-    renderHTML({ mark }) {
-      const v = mark.attrs.value;
-      return [tag, v && v !== fallback ? { class: prefix + v } : {}, 0];
-    },
-  });
-}
-const TextColor = classMark('textColor', 'span', 'c-', ['red', 'blue', 'green', 'orange', 'gray'], null);
-const TextSize = classMark('textSize', 'span', 's-', ['large', 'small'], null);
-const Highlight = classMark('highlight', 'mark', 'hl-', ['green', 'blue'], 'yellow');
-
-// 預覽時標出這次新增的區塊（只是畫面上的裝飾，不會進到內容裡）
-const newKey = new PluginKey('newMarks');
-const norm = (s) => String(s || '').replace(/\s+/g, '');
-const NewMarks = Extension.create({
-  name: 'newMarks',
-  addOptions() {
-    return { oldKeys: null };
-  },
-  addProseMirrorPlugins() {
-    const old = this.options.oldKeys;
-    if (!old) return [];
-    const leaf = new Set(['paragraph', 'heading', 'codeBlock', 'figure', 'tableRow', 'detailsSummary']);
-    return [
-      new Plugin({
-        key: newKey,
-        props: {
-          decorations(state) {
-            const decos = [];
-            state.doc.descendants((node, pos) => {
-              if (!leaf.has(node.type.name)) return true;
-              const key = node.type.name === 'figure' ? node.attrs.src : norm(node.textContent);
-              if (key && !old.has(key)) decos.push(Decoration.node(pos, pos + node.nodeSize, { class: 'is-new' }));
-              return false;
-            });
-            return DecorationSet.create(state.doc, decos);
-          },
-        },
-      }),
-    ];
-  },
-});
-
-// 舊筆記裡每個區塊的內容指紋，用來判斷哪些是新增的
-function keysOf(html) {
-  if (!html) return null;
-  const body = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html').body;
-  const keys = new Set();
-  for (const e of body.querySelectorAll('p, h2, h3, li, pre, tr, td, th, summary')) keys.add(norm(e.textContent));
-  for (const e of body.querySelectorAll('img')) keys.add(e.dataset.src || e.getAttribute('src'));
-  return keys;
+function wrapHighlights(parent) {
+  const kids = parent.children;
+  if (!Array.isArray(kids)) return;
+  for (let i = 0; i < kids.length; i++) {
+    if (!isText(kids[i])) continue;
+    const open = kids[i].value.search(/==(?=[^\s=])/);
+    if (open < 0) continue;
+    // 結尾的 == 可以在同一段文字裡，也可以在後面的文字裡（中間夾著粗體之類）
+    let close = -1;
+    let j = i;
+    for (; j < kids.length; j++) {
+      if (!isText(kids[j])) continue;
+      const from = j === i ? open + 2 : 0;
+      const found = kids[j].value.slice(from).search(/(?<=[^\s=])==/);
+      if (found >= 0 && (j > i || found > 0)) {
+        close = from + found;
+        break;
+      }
+    }
+    if (close < 0) continue;
+    const before = kids[i].value.slice(0, open);
+    const after = kids[j].value.slice(close + 2);
+    const inside = j === i
+      ? [{ type: 'text', value: kids[i].value.slice(open + 2, close) }]
+      : [{ type: 'text', value: kids[i].value.slice(open + 2) }, ...kids.slice(i + 1, j), { type: 'text', value: kids[j].value.slice(0, close) }];
+    const next = [];
+    if (before) next.push({ type: 'text', value: before });
+    next.push({ type: 'mark', children: inside.filter((n) => !isText(n) || n.value) });
+    if (after) next.push({ type: 'text', value: after });
+    kids.splice(i, j - i + 1, ...next);
+    i += before ? 1 : 0; // 停在 mark 上，下一輪從它後面繼續找
+  }
+  for (const kid of kids) if (kid.type !== 'mark') wrapHighlights(kid);
 }
 
-function create({ element, html = '', oldHtml = '', placeholder = '', resolveImage, onUpdate, onSelection, onImages, onLink }) {
-  const editor = new Editor({
-    element,
-    content: html,
-    extensions: [
-      StarterKit.configure({ heading: { levels: [2, 3] }, blockquote: false, horizontalRule: false, strike: false, dropcursor: { width: 2 } }),
-      Table.configure({ resizable: false }),
-      TableRow,
-      TableHeader,
-      TableCell,
-      TodoList,
-      TodoItem.configure({ nested: false }),
-      Callout,
-      Details,
-      DetailsSummary,
-      Figure.configure({ resolve: resolveImage || ((s) => s) }),
-      TextColor,
-      TextSize,
-      Highlight,
-      Link.configure({ openOnClick: false, autolink: true, protocols: ['http', 'https'] }),
-      Placeholder.configure({ placeholder }),
-      NewMarks.configure({ oldKeys: keysOf(oldHtml) }),
-    ],
-    editorProps: {
-      attributes: { class: 'note', spellcheck: 'false' },
-      handlePaste(_view, event) {
-        const files = [...(event.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
-        if (!files.length || !onImages) return false;
-        onImages(files);
-        return true;
+const highlightRemark = $remark('qnHighlight', () => () => (tree) => wrapHighlights(tree));
+
+const highlightSchema = $markSchema('highlight', () => ({
+  parseDOM: [{ tag: 'mark' }],
+  toDOM: () => ['mark', 0],
+  parseMarkdown: {
+    match: (node) => node.type === 'mark',
+    runner: (state, node, markType) => {
+      state.openMark(markType);
+      state.next(node.children);
+      state.closeMark(markType);
+    },
+  },
+  toMarkdown: {
+    match: (mark) => mark.type.name === 'highlight',
+    runner: (state, mark) => {
+      state.withMark(mark, 'mark');
+    },
+  },
+}));
+
+const toggleHighlight = $command('ToggleHighlight', (ctx) => () => toggleMark(highlightSchema.type(ctx)));
+const highlightKeymap = $useKeymap('highlightKeymap', {
+  ToggleHighlight: { shortcuts: 'Mod-Shift-h', command: (ctx) => () => ctx.get(commandsCtx).call(toggleHighlight.key) },
+});
+
+const highlightActive = (ctx) => {
+  const { state } = ctx.get(editorViewCtx);
+  const type = highlightSchema.type(ctx);
+  const { from, to, empty, $from } = state.selection;
+  return empty ? !!type.isInSet(state.storedMarks || $from.marks()) : state.doc.rangeHasMark(from, to, type);
+};
+const highlightItem = { icon: HIGHLIGHT_ICON, label: '畫重點', shortcut: 'Ctrl+Shift+H', active: highlightActive, onRun: (ctx) => ctx.get(commandsCtx).call(toggleHighlight.key) };
+
+// ---------- 標出這次整理新增的段落 ----------
+// 跟整理前的筆記比：整理前沒有的段落加上 is-new（樣式是左邊一條綠線）。只是提示，不影響內容。
+const newBlocksKey = new PluginKey('qnNewBlocks');
+const blockKey = (node) => `${node.type.name}|${node.textContent.trim()}|${node.attrs.src || ''}`;
+
+function newBlocksPlugin(getOldKeys) {
+  return $prose(() => new Plugin({
+    key: newBlocksKey,
+    props: {
+      decorations(state) {
+        const old = getOldKeys();
+        if (!old) return null;
+        const marks = [];
+        state.doc.forEach((node, pos) => {
+          if (!old.has(blockKey(node)) && (node.textContent.trim() || node.attrs.src)) marks.push(Decoration.node(pos, pos + node.nodeSize, { class: 'is-new' }));
+        });
+        return DecorationSet.create(state.doc, marks);
       },
-      handleDrop(_view, event) {
-        const files = [...(event.dataTransfer?.files || [])].filter((f) => f.type.startsWith('image/'));
-        if (!files.length || !onImages) return false;
-        event.preventDefault();
-        onImages(files);
-        return true;
-      },
-      handleClick(_view, _pos, event) {
-        const a = event.target.closest?.('a[href]');
-        if (a && (event.ctrlKey || event.metaKey) && onLink) {
-          onLink(a.getAttribute('href'));
-          return true;
+    },
+  }));
+}
+
+// ---------- 貼圖後游標的位置 ----------
+// 貼上或拖進來的圖片一放進內容，游標就移到圖片後面，接著打的字才會在圖片下方（跟 Outlook 一樣）。
+// 圖片是最後一個區塊時，順便在後面補一個空段落讓游標有地方去。
+function cursorAfterImagePlugin(added) {
+  return $prose(() => new Plugin({
+    key: new PluginKey('qnCursorAfterImage'),
+    appendTransaction(_transactions, _old, state) {
+      if (!added.size) return null;
+      let end = -1;
+      state.doc.descendants((node, pos) => {
+        if (node.type.name === 'image-block' && added.has(node.attrs.src)) {
+          added.delete(node.attrs.src);
+          end = pos + node.nodeSize;
         }
-        return false;
-      },
+      });
+      if (end < 0) return null;
+      const tr = state.tr;
+      if (end >= state.doc.content.size) tr.insert(end, state.schema.nodes.paragraph.create());
+      return tr.setSelection(Selection.near(tr.doc.resolve(end), 1)).scrollIntoView();
     },
-    onUpdate: () => onUpdate?.(),
-    onSelectionUpdate: () => onSelection?.(),
-    onBlur: () => onSelection?.(),
+  }));
+}
+
+// 空白段落不存，所以存出來的文字可能連續好幾個空行：收成一個。程式碼區塊裡面的空行不動。
+function tidy(markdown) {
+  const out = [];
+  let fence = '';
+  let blank = false;
+  for (const line of markdown.split('\n')) {
+    const mark = line.match(/^\s*(`{3,}|~{3,})/);
+    if (mark && (!fence || line.trim().startsWith(fence))) fence = fence ? '' : mark[1];
+    if (!fence && !mark && !line.trim()) {
+      blank = true;
+      continue;
+    }
+    if (blank && out.length) out.push('');
+    blank = false;
+    out.push(line);
+  }
+  return out.join('\n').trim();
+}
+
+// ---------- 介面文字 ----------
+const HEADINGS = [{ label: '內文', level: null }, { label: '標題 1', level: 1 }, { label: '標題 2', level: 2 }, { label: '標題 3', level: 3 }];
+const TOP_BAR_LABELS = ['粗體', '斜體', '刪除線', '行內程式碼', '畫重點', '項目清單', '編號清單', '待辦清單', '連結', '圖片', '表格', '程式碼區塊', '引用', '分隔線'];
+
+function blockEditConfig() {
+  const keep = (label) => ({ label });
+  return {
+    textGroup: { label: '文字', text: keep('內文'), h1: keep('標題 1'), h2: keep('標題 2'), h3: keep('標題 3'), h4: null, h5: null, h6: null, quote: keep('引用'), divider: keep('分隔線') },
+    listGroup: { label: '清單', bulletList: keep('項目清單'), orderedList: keep('編號清單'), taskList: keep('待辦清單') },
+    advancedGroup: { label: '插入', image: keep('圖片'), codeBlock: keep('程式碼區塊'), table: keep('表格'), math: null },
+  };
+}
+
+async function create({ element, markdown = '', oldMarkdown = '', placeholder: hint = '', topBar: withTopBar = false, blocks = true, readonly = false,
+  resolveImage = (url) => url, uploadImage = null, onUpdate = null, onLink = null }) {
+  let oldKeys = null;
+  const builder = new CrepeBuilder({ root: element, defaultValue: markdown, preserveSource: true });
+  const added = new Set(); // 剛存好、等著被放進內容的圖片
+  const upload = async (file) => {
+    const src = uploadImage ? await uploadImage(file) : '';
+    if (!src) throw new Error('這張圖片沒辦法加入');
+    added.add(src);
+    return src;
+  };
+  builder
+    .addFeature(codeMirror, { languages: [], searchPlaceholder: '搜尋語言', noResultText: '沒有可選的語言', copyText: '複製' })
+    .addFeature(listItem)
+    .addFeature(linkTooltip, { inputPlaceholder: '貼上網址後按 Enter' })
+    .addFeature(cursor)
+    .addFeature(imageBlock, {
+      onUpload: upload, inlineOnUpload: upload, blockOnUpload: upload, proxyDomURL: resolveImage,
+      blockUploadButton: '選擇圖片', blockUploadPlaceholderText: '或貼上圖片網址', blockCaptionPlaceholderText: '圖片說明', blockConfirmButton: '確定',
+      inlineUploadButton: '選擇圖片', inlineUploadPlaceholderText: '或貼上圖片網址', inlineConfirmButton: '確定',
+    })
+    .addFeature(table);
+  if (!readonly) {
+    builder.addFeature(toolbar, {
+      boldLabel: '粗體', italicLabel: '斜體', strikethroughLabel: '刪除線', codeLabel: '行內程式碼', linkLabel: '連結',
+      buildToolbar: (b) => b.getGroup('formatting').addItem('highlight', highlightItem),
+    });
+    if (hint) builder.addFeature(placeholder, { text: hint, mode: 'doc' });
+    if (blocks) builder.addFeature(blockEdit, blockEditConfig());
+    if (withTopBar) builder.addFeature(topBar, { headingOptions: HEADINGS, buildTopBar: (b) => b.getGroup('formatting').addItem('highlight', highlightItem) });
+  }
+  builder.editor
+    .config((ctx) => {
+      ctx.update(remarkStringifyOptionsCtx, (options) => ({
+        ...options,
+        handlers: {
+          ...options.handlers,
+          mark: (node, _parent, state, info) => {
+            const exit = state.enter('mark');
+            const value = state.containerPhrasing(node, { ...info, before: '=', after: '=' });
+            exit();
+            return `==${value}==`;
+          },
+        },
+      }));
+    })
+    .use(highlightRemark)
+    .use(highlightSchema)
+    .use(toggleHighlight)
+    .use(highlightKeymap)
+    .use(newBlocksPlugin(() => oldKeys))
+    .use(cursorAfterImagePlugin(added));
+  // 空白段落在 Markdown 裡沒有對應的寫法。預設會寫成 <br />，別的軟體打開會看到一堆標籤，所以關掉：空白段落不存。
+  builder.editor.remove(remarkPreserveEmptyLinePlugin);
+  if (readonly) builder.setReadonly(true);
+  await builder.create();
+
+  const view = () => builder.editor.ctx.get(editorViewCtx);
+  if (oldMarkdown.trim()) {
+    oldKeys = new Set();
+    builder.editor.ctx.get(parserCtx)(oldMarkdown).forEach((node) => oldKeys.add(blockKey(node)));
+    view().dispatch(view().state.tr.setMeta(newBlocksKey, true));
+  }
+  if (onUpdate) builder.on((listener) => listener.markdownUpdated((_ctx, next, prev) => next !== prev && onUpdate()));
+
+  // 連結一律不讓視窗自己跳走：按住 Ctrl 點（或唯讀時直接點）才交給系統的瀏覽器開
+  element.addEventListener('click', (e) => {
+    const link = e.target.closest?.('.ProseMirror a[href]');
+    if (!link) return;
+    e.preventDefault();
+    if ((e.ctrlKey || e.metaKey || readonly) && onLink) onLink(link.getAttribute('href'));
+  }, true);
+  // 上方工具列的按鈕只有圖示，補上滑鼠停留時的說明
+  element.querySelectorAll('.milkdown-top-bar button, .milkdown-top-bar [role="button"]').forEach((button, i) => {
+    if (!button.title && TOP_BAR_LABELS[i - 1]) button.title = TOP_BAR_LABELS[i - 1];
   });
 
-  const setMark = (name, value) => (value ? editor.chain().focus().setMark(name, { value }).run() : editor.chain().focus().unsetMark(name).run());
-  const c = () => editor.chain().focus();
-  const commands = {
-    undo: () => c().undo().run(),
-    redo: () => c().redo().run(),
-    paragraph: () => c().setParagraph().run(),
-    h2: () => c().setHeading({ level: 2 }).run(),
-    h3: () => c().setHeading({ level: 3 }).run(),
-    bullet: () => c().toggleBulletList().run(),
-    ordered: () => c().toggleOrderedList().run(),
-    todo: () => c().toggleTaskList().run(),
-    code: () => c().toggleCodeBlock().run(),
-    insertHtml: (html) => c().insertContent(html).run(),
-    focusEnd: () => editor.commands.focus('end'),
-    // 清單項目不能直接包成框：先移出清單再包
-    callout: (kind) => c().setCallout(kind).run() || ['listItem', 'taskItem'].some((li) => editor.can().liftListItem(li) && c().liftListItem(li).setCallout(kind).run()),
-    bold: () => c().toggleBold().run(),
-    italic: () => c().toggleItalic().run(),
-    inlineCode: () => c().toggleCode().run(),
-    highlight: (v) => setMark('highlight', v),
-    color: (v) => setMark('textColor', v),
-    size: (v) => setMark('textSize', v),
-    clearFormat: () => c().unsetAllMarks().run(),
-    link: (href) => (href ? c().extendMarkRange('link').setLink({ href }).run() : c().extendMarkRange('link').unsetLink().run()),
-    table: () => c().insertTable({ rows: 3, cols: 2, withHeaderRow: true }).run(),
-    rowAfter: () => c().addRowAfter().run(),
-    colAfter: () => c().addColumnAfter().run(),
-    deleteRow: () => c().deleteRow().run(),
-    deleteCol: () => c().deleteColumn().run(),
-    deleteTable: () => c().deleteTable().run(),
-    // 插入圖片後把游標放到圖片後面（後面沒東西就補一個空段落），不然圖片是選取狀態，接著打字會把它蓋掉
-    figure: (attrs) => {
-      if (!c().insertContent({ type: 'figure', attrs }).run()) return false;
-      const { selection, doc } = editor.state;
-      if (selection.node?.type.name !== 'figure') return true;
-      const pos = selection.to;
-      return editor.chain().command(({ tr }) => {
-        if (pos >= doc.content.size) tr.insert(pos, editor.schema.nodes.paragraph.create());
-        tr.setSelection(Selection.near(tr.doc.resolve(pos), 1));
-        return true;
-      }).scrollIntoView().run();
-    },
-    deleteSelection: () => c().deleteSelection().run(),
-    figureAttrs: (attrs) => c().updateAttributes('figure', attrs).run(),
-    unwrapCallout: () => c().lift('callout').run(),
+  const run = (command) => {
+    const v = view();
+    const done = command(v.state, v.dispatch, v);
+    v.focus();
+    return done;
   };
-
   return {
-    editor,
-    run: (name, arg) => commands[name]?.(arg),
-    getHTML: () => editor.getHTML(),
-    setHTML: (h) => editor.commands.setContent(h, false),
-    isEmpty: () => editor.isEmpty,
-    focus: () => editor.commands.focus(),
-    can: (name) => (name === 'undo' ? editor.can().undo() : name === 'redo' ? editor.can().redo() : true),
-    // 游標所在位置的狀態，給右鍵選單與浮動工具列用
-    context: () => {
-      const { selection } = editor.state;
-      return {
-        hasSelection: !selection.empty && !selection.node,
-        inTable: editor.isActive('table'),
-        inCallout: editor.isActive('callout'),
-        onFigure: selection.node?.type.name === 'figure' ? selection.node.attrs : null,
-        link: editor.getAttributes('link').href || '',
-        active: (n, a) => editor.isActive(n, a),
-      };
+    getMarkdown: () => tidy(builder.getMarkdown()),
+    focus: () => view().focus(),
+    focusEnd() {
+      const v = view();
+      v.dispatch(v.state.tr.setSelection(Selection.atEnd(v.state.doc)).scrollIntoView());
+      v.focus();
     },
-    selectionRect: () => {
-      const { from, to } = editor.state.selection;
-      const a = editor.view.coordsAtPos(from);
-      const b = editor.view.coordsAtPos(to);
-      return { left: Math.min(a.left, b.left), right: Math.max(a.right, b.right), top: Math.min(a.top, b.top), bottom: Math.max(a.bottom, b.bottom) };
+    hasFocus: () => view().hasFocus(),
+    hasSelection: () => !view().state.selection.empty,
+    undo: () => run(undo),
+    redo: () => run(redo),
+    canUndo: () => undoDepth(view().state) > 0,
+    canRedo: () => redoDepth(view().state) > 0,
+    toggleHighlight: () => run(toggleMark(highlightSchema.type(builder.editor.ctx))),
+    // 右鍵選單的貼上：走編輯器自己的貼上流程，結果和 Ctrl+V 一樣
+    paste({ text = '', html = '' }, plain = false) {
+      const v = view();
+      v.focus();
+      return !plain && html ? v.pasteHTML(html) : v.pasteText(text);
     },
-    selectAt: (x, y) => {
-      const pos = editor.view.posAtCoords({ left: x, top: y });
-      const { from, to } = editor.state.selection;
-      if (pos && (pos.pos < from || pos.pos > to)) editor.commands.setTextSelection(pos.pos);
+    // 圖片拖到編輯器以外的地方時用：存好後插在游標的位置
+    async insertImages(files) {
+      let failed = 0;
+      for (const file of files) {
+        const src = uploadImage ? await uploadImage(file) : '';
+        const v = view();
+        const node = src && v.state.schema.nodes['image-block'].createAndFill({ src });
+        if (node) {
+          added.add(src);
+          v.dispatch(v.state.tr.replaceSelectionWith(node));
+        } else failed += 1;
+      }
+      return failed;
     },
-    destroy: () => editor.destroy(),
+    destroy: () => builder.destroy(),
   };
 }
 

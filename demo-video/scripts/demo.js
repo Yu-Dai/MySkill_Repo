@@ -96,8 +96,9 @@ async function main() {
   const args = parseArgs(rest);
   const commands = { check, render };
   for (const name of ['record', 'post', 'frames']) commands[name] = (a) => require('./lib/manual')[name](a);
+  commands.review = (a) => require('./lib/review').review(a);
   if (!commands[command] || (args.positional.length === 0 && !['record', 'post', 'frames'].includes(command))) {
-    console.log('用法：node demo.js <record|post|frames|check|render> <分鏡表或參數>。說明見 SKILL.md。');
+    console.log('用法：node demo.js <record|post|frames|check|review|render> <分鏡表或參數>。說明見 SKILL.md。');
     process.exit(command ? 1 : 0);
   }
   try { await commands[command](args); } catch (err) {

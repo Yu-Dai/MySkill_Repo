@@ -197,6 +197,13 @@ function footageSteps(start, end, clicks) {
 }
 const round = (n) => Math.round(n * 100) / 100;
 
+/** 沒有換場標記時的分段點：兩次點擊隔 2.5 秒以上就算換了一件事，切在下一次點擊前 1 秒；最多切 5 刀，取停頓最久的。 */
+function pauseCuts(clicks, duration) {
+  const gaps = [];
+  for (let i = 1; i < clicks.length; i++) if (clicks[i].t - clicks[i - 1].t >= 2.5) gaps.push({ gap: clicks[i].t - clicks[i - 1].t, t: round(clicks[i].t - 1) });
+  return gaps.sort((a, b) => b.gap - a.gap).slice(0, 5).map((g) => g.t).filter((t) => t > 2 && t < duration - 2).sort((a, b) => a - b);
+}
+
 async function post({ flags }) {
   const video = path.resolve(need(flags, 'video', '錄影.mp4'));
   const out = path.resolve(need(flags, 'out', 'draft.json'));
@@ -214,7 +221,9 @@ async function post({ flags }) {
     clicks = log.clicks.map((c) => ({ t: c.t + offset, x: (c.x - region.x) * sx, y: (c.y - region.y) * sy })).filter((c) => c.t >= 0 && c.t <= info.duration && c.x >= 0 && c.y >= 0 && c.x <= info.width && c.y <= info.height);
     marks = log.marks.map((t) => t + offset).filter((t) => t > 0.5 && t < info.duration - 0.5);
   }
-  const bounds = [0, ...marks, info.duration];
+  // 使用者沒按換場時，用點擊之間的停頓分段，免得整支影片只有一句字幕
+  const auto = marks.length === 0 ? pauseCuts(clicks, info.duration) : [];
+  const bounds = [0, ...marks, ...auto, info.duration];
   const dir = path.dirname(out);
   const shots = out.replace(/\.[^.\\/]+$/, '') + '-frames';
   const scenes = [], sheets = [];
@@ -234,6 +243,7 @@ async function post({ flags }) {
   console.log(`已寫出分鏡表草稿：${out}（${scenes.length} 個場景）`);
   console.log(`每個場景的畫面：\n${sheets.map((sheet, i) => `  場景 ${i + 1}：${sheet.file}`).join('\n')}`);
   console.log(`下一步，一個場景一個場景做：\n  1. 打開那個場景的圖（每張有 ${sheets[0].cells.length} 格，由上到下是時間順序）。\n  2. 在草稿那個場景的 seen 寫下圖裡實際看到的事：是什麼軟體、使用者做了什麼、畫面出現什麼。要引用圖上看得到的文字。\n  3. 根據 seen 寫 caption 和 sub。\n  全部場景做完，再填最上面的 title、tagline，然後執行 node scripts/demo.js check ${path.basename(out)}`);
+  if (auto.length > 0) console.log(`注意：錄影裡沒有換場標記，已經照操作之間的停頓自動分成 ${scenes.length} 段。分段是程式猜的：每一段照圖裡實際看到的寫，交付時告訴使用者這次是自動分段。`);
   if (clicks.length === 0) console.log('注意：沒有滑鼠紀錄，所以沒有自動推近。想強調某個位置時，照 references/storyboard.md 加 zoom。');
 }
 
@@ -276,12 +286,14 @@ async function stills(video, sheets) {
   } finally { await browser.close(); await server.close(); }
 }
 
-/** 一個場景挑三個時間點：有點擊就看點擊之後的畫面，沒有就平均取。 */
+/** 一個場景挑三個時間點，彼此至少隔 0.8 秒：第一次點擊之後、最後一次點擊之後、場景快結束時。沒有點擊就平均取。 */
 function sceneTimes(start, end, clicks) {
-  const after = clicks.map((c) => Math.min(end - 0.1, c.t + 0.8));
-  const even = [0.2, 0.5, 0.85].map((f) => start + (end - start) * f);
-  const picked = after.length >= 3 ? [after[0], after[Math.floor(after.length / 2)], after[after.length - 1]] : [...after, ...even].slice(0, 3);
-  return [...new Set(picked.map((t) => Math.round(Math.max(start, t) * 10) / 10))].sort((a, b) => a - b);
+  const last = end - Math.min(0.3, (end - start) / 4);
+  const wanted = clicks.length > 0 ? [clicks[0].t + 0.8, clicks[clicks.length - 1].t + 1.2, last] : [0.2, 0.55, 0.9].map((f) => start + (end - start) * f);
+  const picked = [];
+  for (const t of wanted.map((t) => Math.min(last, Math.max(start, t))).sort((a, b) => a - b)) if (picked.length === 0 || t - picked[picked.length - 1] >= 0.8) picked.push(Math.round(t * 10) / 10);
+  if (picked.length < 2 && end - start > 2) picked.unshift(Math.round((start + (end - start) * 0.15) * 10) / 10);
+  return picked;
 }
 
 async function frames({ flags }) {

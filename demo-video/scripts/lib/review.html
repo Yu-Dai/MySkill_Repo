@@ -69,7 +69,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;min-height:0}
  <h1>審片<small id="name"></small></h1>
  <div class="group"><span>風格</span><div id="themes" class="group"></div></div>
  <div class="group"><span>排版</span><div class="seg" id="layout"><button data-v="wide">字幕在下</button><button data-v="split">字幕在右</button></div></div>
- <div class="group"><span>轉場</span><div class="seg" id="motion"><button data-v="calm">無</button><button data-v="fade">淡入淡出</button><button data-v="push">推移</button><button data-v="zoom">縮放</button><button data-v="wipe">擦除</button><button data-v="card">章節卡</button></div></div>
+ <div class="group"><span>轉場</span><div class="seg" id="motion"><button data-v="calm">無</button><button data-v="fade">淡入淡出</button><button data-v="push">推移</button><button data-v="zoom">縮放</button><button data-v="card">章節卡</button></div></div>
  <div class="group"><span>推近</span><div class="seg" id="zoom"><button data-v="1.3">輕</button><button data-v="1.5">中</button><button data-v="1.8">強</button></div></div>
  <div class="spacer"></div>
  <span id="saved"></span>
@@ -250,7 +250,7 @@ function drawThemes() {
 $('#themes').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; themeId = b.dataset.t; drawThemes(); applyTheme(); changed(); });
 $('#themes').addEventListener('input', (e) => { if (e.target.type !== 'color') return; brandColor = e.target.value; themeId = 'brand'; e.target.parentElement.style.background = `linear-gradient(135deg,#05070d,${brandColor})`; applyTheme(); changed(); });
 function drawSeg() {
-  document.querySelectorAll('#motion button').forEach((b) => b.classList.toggle('on', b.dataset.v === (({ swipe: 'wipe', slide: 'push', pop: 'zoom' })[board.motion] || board.motion || 'calm')));
+  document.querySelectorAll('#motion button').forEach((b) => b.classList.toggle('on', b.dataset.v === (({ swipe: 'fade', wipe: 'fade', slide: 'push', pop: 'zoom' })[board.motion] || board.motion || 'calm')));
   document.querySelectorAll('#layout button').forEach((b) => b.classList.toggle('on', b.dataset.v === (board.layout || 'split')));
   const scales = all.flatMap((a) => (a.scene.steps || []).filter((s) => s.do === 'zoom').map((s) => s.scale || 1.35));
   document.querySelectorAll('#zoom button').forEach((b) => b.classList.toggle('on', scales.length > 0 && scales.every((s) => s === Number(b.dataset.v))));

@@ -70,7 +70,7 @@ function validate(board) {
     });
   });
   for (const key of ['title', 'tagline', 'outro']) if (/TODO/.test(board[key] || '')) problems.push(`最上面的 ${key} 還留著 TODO：填上使用者給的內容；tagline 和 outro 沒有的話留空字串`);
-  if (board.motion && !['calm', 'fade', 'push', 'zoom', 'wipe', 'card', 'swipe', 'slide', 'pop'].includes(board.motion)) problems.push('motion 只能是 calm（不轉場）、fade（淡入淡出）、push（推移）、zoom（縮放）、wipe（擦除）或 card（章節卡）');
+  if (board.motion && !['calm', 'fade', 'push', 'zoom', 'card', 'wipe', 'swipe', 'slide', 'pop'].includes(board.motion)) problems.push('motion 只能是 calm（不轉場）、fade（淡入淡出）、push（推移）、zoom（縮放）或 card（章節卡）');
   if (board.layout && !['split', 'wide'].includes(board.layout)) problems.push('layout 只能是 split（左邊畫面、右邊字幕）或 wide（上面畫面、下面字幕）');
   if (problems.length > 0) {
     throw new Blocked(`分鏡表有 ${problems.length} 個問題：\n  - ${problems.join('\n  - ')}`, '先把格式問題一次列完，才不用錄到一半才失敗。', '逐條修正後重跑同一個指令。欄位說明在 references/storyboard.md。', '不要刪掉場景來閃過問題。');

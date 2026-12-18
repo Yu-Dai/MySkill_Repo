@@ -70,6 +70,7 @@ function validate(board) {
     });
   });
   for (const key of ['title', 'tagline', 'outro']) if (/TODO/.test(board[key] || '')) problems.push(`最上面的 ${key} 還留著 TODO：填上使用者給的內容；tagline 和 outro 沒有的話留空字串`);
+  if (board.motion && !['calm', 'swipe', 'slide', 'pop'].includes(board.motion)) problems.push('motion 只能是 calm（沉穩）、swipe（掃光）、slide（滑動）或 pop（彈跳）');
   if (board.layout && !['split', 'wide'].includes(board.layout)) problems.push('layout 只能是 split（左邊畫面、右邊字幕）或 wide（上面畫面、下面字幕）');
   if (problems.length > 0) {
     throw new Blocked(`分鏡表有 ${problems.length} 個問題：\n  - ${problems.join('\n  - ')}`, '先把格式問題一次列完，才不用錄到一半才失敗。', '逐條修正後重跑同一個指令。欄位說明在 references/storyboard.md。', '不要刪掉場景來閃過問題。');
@@ -271,7 +272,7 @@ async function openStage(board, { headless = true } = {}) {
   }
   await page.goto(server.base + '/__stage');
   const logo = board.logo ? server.register(path.resolve(board.dir, board.logo)) : '';
-  await page.evaluate((spec) => window.S.build(spec), { windows, theme: board.theme || {}, logo, layout: board.layout || 'split', cx: area.cx, cy: area.cy });
+  await page.evaluate((spec) => window.S.build(spec), { windows, theme: board.theme || {}, logo, layout: board.layout || 'split', motion: board.motion || 'calm', cx: area.cx, cy: area.cy });
   await page.waitForLoadState('load');
   await page.evaluate(() => window.S.ready());
   await page.waitForTimeout(board.settleMs || 1200); // 等各頁面自己的初始化
@@ -364,7 +365,7 @@ async function perform(ctx, mode, onProgress = () => {}, untilScene = null) {
     await sleep((scene.hold == null ? 0.5 : scene.hold) * 1000);
     const peak = now(); // 這個場景「演完、還沒退場」的時間點，總覽圖取這一格
     await S('curHide'); await S('zoom', 1, 0, 0);
-    if (sameAs(next)) await sleep(500);
+    if (sameAs(next)) await sleep(await S('between'));
     else {
       await S('show', win.id, false);
       if (scene.backdrop) await S('show', 'backdrop', false);

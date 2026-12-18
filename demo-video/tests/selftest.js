@@ -91,6 +91,26 @@ const jsonl = (file, rows) => fs.writeFileSync(file, rows.map((row) => JSON.stri
     fs.writeFileSync(draft, JSON.stringify(filled, null, 2) + '\n'); // check 之後又改過
     const stale = run('render', draft, '--confirmed', `--out=${path.join(out, 'final.mp4')}`);
     record('check 印出給使用者看的草稿表；沒有 --confirmed、或 check 之後改過，render 擋下', table && !unconfirmed.ok && unconfirmed.text.includes('--confirmed') && !stale.ok && stale.text.includes('改過'), table ? unconfirmed.text + stale.text : passed.text);
+    // 審片頁：另外啟動、讀得到草稿、在頁面上匯出、--result 回報
+    filled.motion = 'swipe';
+    fs.writeFileSync(draft, JSON.stringify(filled, null, 2) + '\n');
+    run('check', draft);
+    const opened = run('review', draft, '--no-open', `--out=${path.join(out, 'reviewed.mp4')}`);
+    const url = (/http:\/\/127\.0\.0\.1:\d+\//.exec(opened.text) || [])[0];
+    let exported = false, reported = '';
+    if (url) {
+      try {
+        const post = (route, body) => fetch(url + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+        const loaded = await (await fetch(url + 'api/board')).json();
+        const page = await (await fetch(url)).text();
+        loaded.board.scenes[0].caption = '審片頁改的字';
+        await post('api/export', { board: loaded.board });
+        for (let i = 0; i < 240; i++) { await new Promise((r) => setTimeout(r, 1000)); const job = await (await fetch(url + 'api/status')).json(); if (job.state !== 'running') { exported = job.state === 'done' && page.includes('匯出影片'); break; } }
+        reported = run('review', draft, '--result').text;
+        await post('api/close', {});
+      } catch (err) { reported = String(err.message); }
+    }
+    record('review：另外啟動審片頁，從頁面匯出影片，--result 回報結果', opened.ok && !!url && exported && reported.includes('已經在審片頁匯出') && fs.readFileSync(draft, 'utf8').includes('審片頁改的字'), opened.ok && exported ? reported : opened.text + reported);
     run('check', draft);
     step = run('render', draft, '--confirmed', `--out=${path.join(out, 'final.mp4')}`);
     record('render：輸出影片與總覽圖', step.ok && fs.readdirSync(out).some((name) => /^final\.(mp4|webm)$/.test(name)) && fs.existsSync(path.join(out, 'final-sheet.png')), step.ok ? '' : step.text);

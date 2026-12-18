@@ -42,10 +42,11 @@
 | `logo` | 圖檔路徑，建議去背 PNG。可以不寫 |
 | `maxSeconds` | 長度上限。超過時整支等比例加快；加快超過 1.35 倍會提醒，這時要刪內容，不要硬壓 |
 | `layout` | `wide`：畫面在上、字幕在下，整個螢幕的錄影用這個（草稿的預設）。`split`：畫面在左、字幕在右 |
+| `motion` | 換段的轉場與字幕進場：`calm`（沉穩，預設）、`swipe`（掃光）、`slide`（滑動）、`pop`（彈跳） |
 | `output` | 輸出檔名，預設 `demo.mp4` |
 | `sources` | 錄影檔，草稿已經填好 |
 | `scenes` | 場景，依序播放 |
-| `theme` | 顏色，可用的鍵：`bg0`、`bg1`、`glow1`、`glow2`、`glow3`、`accent`。例：`{ "accent": "#ff8787" }` |
+| `theme` | 顏色，可用的鍵：`bg0`、`bg1`、`glow1`、`glow2`、`glow3`、`accent`、`ink`、`ink2`（文字顏色，淺色背景時用）。例：`{ "accent": "#ff8787" }` |
 | `introSeconds`、`outroSeconds` | 片頭、片尾停留秒數，預設 1.6、1.9 |
 
 ## scenes：場景

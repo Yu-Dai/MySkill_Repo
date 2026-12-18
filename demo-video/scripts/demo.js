@@ -8,6 +8,7 @@
  *   node demo.js post   --video=<錄影檔> --out=<草稿>      依錄影產生分鏡表草稿
  *   node demo.js frames --video=<錄影檔> --out=<圖>        把錄影抽格成一張圖
  *   node demo.js check  <分鏡表>                          快轉走一遍，確認每一步做得到
+ *   node demo.js review <分鏡表>                          開審片頁讓使用者預覽、改字幕、匯出；--result 看他做了什麼
  *   node demo.js render <分鏡表> --confirmed [--out=影片檔]  使用者看過草稿表並同意後，輸出影片與總覽圖
  */
 
@@ -51,12 +52,12 @@ async function check({ positional }) {
     fs.mkdirSync(path.dirname(checkedPathOf(positional[0])), { recursive: true });
     fs.writeFileSync(checkedPathOf(positional[0]), sha(fs.readFileSync(positional[0])));
     const notes = Array.isArray(board._notes) ? board._notes.filter(Boolean) : [];
-    console.log('\n檢查通過：每一步都做得到。還不要輸出影片，先把草稿給使用者看。');
-    console.log('\n請把下面【】的內容轉告使用者（表格要完整），然後停下來等使用者回覆：\n');
-    console.log(`【影片草稿】\n${reviewTable(board, result.marks, speed)}`);
+    const name = path.basename(positional[0]);
+    console.log('\n檢查通過：每一步都做得到。還不要輸出影片，先讓使用者看過草稿。');
+    console.log(`\n【影片草稿】\n${reviewTable(board, result.marks, speed)}`);
     if (notes.length > 0) console.log(`\n【要讓你知道的事】\n${notes.map((note) => '  - ' + note).join('\n')}`);
-    console.log('\n【可以調整的地方】每一段的主字幕、副字幕、片頭片尾的字都可以改；不要的段落可以拿掉。字幕之後還能再改，不用重錄。這樣可以嗎？還是有想改的？');
-    console.log(`\n使用者回覆之後：\n  - 使用者說可以 → 執行 node scripts/demo.js render ${path.basename(positional[0])} --confirmed --out=demo.mp4\n  - 使用者想改 → 照他說的改分鏡表（拿掉一段就是刪掉 scenes 裡那個場景），重新執行 check，再把新的草稿表給使用者看\n另外，你自己在看圖時發現的出入（例如使用者說的重點在畫面裡沒看到），也要在這時候一起告訴使用者。`);
+    console.log(`\n下一步：執行 node scripts/demo.js review ${name} 開審片頁，讓使用者自己預覽、改字幕、匯出。你自己在看圖時發現的出入（例如使用者說的重點在畫面裡沒看到），到時候一起告訴使用者。`);
+    console.log(`只有在審片頁開不起來（review 被擋下）時才改用草稿表：把上面的【影片草稿】表和【要讓你知道的事】完整貼給使用者，問他這樣可以嗎、有沒有想改的（每一段的字幕、片頭片尾的字都可以改，不要的段落可以拿掉，不用重錄），然後停下來等他回覆。他說可以 → node scripts/demo.js render ${name} --confirmed --out=demo.mp4；他想改 → 改分鏡表、重新 check、再給他看。`);
   } finally { await ctx.close(); }
 }
 
@@ -64,8 +65,8 @@ async function render({ positional, flags }) {
   const board = core.loadStoryboard(positional[0]);
   const name = path.basename(positional[0]);
   const checked = fs.existsSync(checkedPathOf(positional[0])) ? fs.readFileSync(checkedPathOf(positional[0]), 'utf8') : null;
-  if (checked !== sha(fs.readFileSync(positional[0]))) throw new core.Blocked(checked ? '分鏡表在上次 check 之後改過了。' : '這份分鏡表還沒有通過 check。', '輸出影片之前，使用者要先看過「現在這一份」的草稿表。', `執行 node scripts/demo.js check ${name}，把它印出的草稿表給使用者看，等使用者同意。`, '不要跳過 check。');
-  if (!flags.confirmed) throw new core.Blocked('還沒有確認使用者同意這份草稿。', '字幕是你寫的，使用者可能想微調；先討論再輸出，才不用整支重做。', `如果已經把 check 印出的草稿表給使用者看過、使用者也說可以了：執行 node scripts/demo.js render ${name} --confirmed --out=demo.mp4。還沒有的話，現在把草稿表給使用者看，等他回覆。`, '使用者還沒同意就不要加 --confirmed。');
+  if (checked !== sha(fs.readFileSync(positional[0]))) throw new core.Blocked(checked ? '分鏡表在上次 check 之後改過了。' : '這份分鏡表還沒有通過 check。', '輸出影片之前，使用者要先看過「現在這一份」的草稿表。', `執行 node scripts/demo.js check ${name}，再照它印出的下一步讓使用者看過草稿。`, '不要跳過 check。');
+  if (!flags.confirmed) throw new core.Blocked('還沒有確認使用者同意這份草稿。', '字幕是你寫的，使用者可能想微調；先討論再輸出，才不用整支重做。', `先執行 node scripts/demo.js review ${name} 開審片頁，讓使用者自己預覽和匯出（他在審片頁按匯出就會輸出，不用你再執行 render）。審片頁開不起來、已經改用草稿表給使用者看過，而且使用者說可以了，才執行 node scripts/demo.js render ${name} --confirmed --out=demo.mp4。`, '使用者還沒同意就不要加 --confirmed。');
   const out = path.resolve(flags.out || path.join(board.dir, (board.output || 'demo.mp4')));
   const ctx = await core.openStage(board);
   try {
@@ -97,7 +98,7 @@ async function main() {
   const commands = { check, render };
   for (const name of ['record', 'post', 'frames']) commands[name] = (a) => require('./lib/manual')[name](a);
   commands.review = (a) => require('./lib/review').review(a);
-  if (!commands[command] || (args.positional.length === 0 && !['record', 'post', 'frames'].includes(command))) {
+  if (!commands[command] || (args.positional.length === 0 && !['record', 'post', 'frames', 'review'].includes(command))) {
     console.log('用法：node demo.js <record|post|frames|check|review|render> <分鏡表或參數>。說明見 SKILL.md。');
     process.exit(command ? 1 : 0);
   }

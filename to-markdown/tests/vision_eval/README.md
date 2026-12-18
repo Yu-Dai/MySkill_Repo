@@ -1,15 +1,15 @@
 # 看圖品質評測
 
-用程式畫出有標準答案的圖，送給看圖模型，比較不同提示的轉寫品質。這裡是實驗區，還沒接進正式的轉檔流程。
+用程式畫出有標準答案的圖，送給看圖模型，比較不同提示的轉寫品質。`TYPED` 與 `SLIDE` 提示、PDF 篩選規則已經搬進正式流程；這裡留著當回歸評測，換模型或改提示時重跑。
 
 | 檔案 | 用途 |
 |---|---|
 | `make_figures.py` | 畫出 13 類圖片與標準答案 `figures/truth.json` |
 | `make_slides.py` | 產生圖片上疊紅框、箭頭的簡報與整頁截圖（需要 python-pptx、LibreOffice） |
 | `make_pdf.py` | 產生每頁有商標、浮水印、重複 icon 的 datasheet PDF（需要 reportlab） |
-| `prompts.py` | 提示的候選版本：`BASELINE`（目前的通用描述）、`TYPED`（依類型分流）、`SLIDE`（整頁投影片） |
+| `prompts.py` | 評測用的提示：`BASELINE` 是改版前的通用描述（對照用），`TYPED`、`SLIDE` 直接引用正式流程的提示 |
 | `run_eval.py` | 呼叫模型並評分，輸出每張圖的原文與 `report.md` |
-| `filter_proto.py` | PDF 圖片篩選規則的原型，不用模型 |
+| `filter_proto.py` | PDF 圖片篩選規則當初的原型（正式版在 `scripts/tomd/pdf.py`） |
 
 ## 執行
 

@@ -1,10 +1,13 @@
 """pptx 轉 Markdown。直接解析壓縮檔內的 XML，不依賴第三方套件。
 
-投影片截圖需要 Windows 與已安裝的 PowerPoint，其餘功能不受限。
+投影片截圖在 Windows 用已安裝的 PowerPoint 匯出；其他系統有 LibreOffice 與 PDF 套件時改用它們
+（字型與版面可能和 PowerPoint 略有出入）。其餘功能不受限。
 """
 
 import os
+import shutil
 import subprocess
+import tempfile
 import zipfile
 
 from . import CONVERTER, mdutil
@@ -313,7 +316,7 @@ class _Slide:
             return best
 
         out, unresolved = [], 0
-        for line in self.lines:
+        for line in self.diagram_lines():
             ends, guessed = [], False
             for key in ("start", "end"):
                 shape = by_id.get(line[key + "_id"])
@@ -372,7 +375,7 @@ class _Slide:
             boxes = [s["bbox"] for s in free] + [
                 (min(l["start"][0], l["end"][0]), min(l["start"][1], l["end"][1]),
                  max(l["start"][0], l["end"][0]), max(l["start"][1], l["end"][1]))
-                for l in self.lines if l["start"] and l["end"]]
+                for l in self.diagram_lines() if l["start"] and l["end"]]
             if boxes:
                 others.append({"label": "圖解", "bbox": (
                     min(b[0] for b in boxes), min(b[1] for b in boxes),
@@ -399,21 +402,83 @@ class _Slide:
 
         return ordered, (tree if len(placed) + len(others) >= 2 else None), lost + overlapped(tree)
 
+    def overlays(self, picture):
+        """疊在圖片上的標註：沒有文字的圖案（紅框、圈選）與線條（箭頭）。回傳 (圖案數, 線條數)。"""
+        if not picture["bbox"]:
+            return 0, 0
+        x1, y1, x2, y2 = picture["bbox"]
+        inside = lambda x, y: x1 <= x <= x2 and y1 <= y <= y2
+        area = (x2 - x1) * (y2 - y1)
+        shapes = 0
+        for shape in self.shapes:
+            box = shape["bbox"]
+            if shape["ph"] is None and not shape["paras"] and box \
+                    and inside((box[0] + box[2]) / 2, (box[1] + box[3]) / 2) \
+                    and (box[2] - box[0]) * (box[3] - box[1]) < area:
+                shapes += 1
+        lines = sum(1 for line in self.lines if line["start"] and line["end"]
+                    and (inside(*line["start"]) or inside(*line["end"])))
+        return shapes, lines
+
+    def is_visual(self):
+        """需要整頁截圖才看得懂的投影片：圖解，或有圖片、圖表、SmartArt。純文字與純表格頁不算。"""
+        return self.is_diagram() or bool(self.pictures) or bool(self.charts) or bool(self.smartart)
+
+    def diagram_lines(self):
+        """組成圖解的線條。有一端落在圖片上的線是疊在圖片上的標註（箭頭），不算。"""
+        def on_picture(point):
+            return any(p["bbox"] and p["bbox"][0] <= point[0] <= p["bbox"][2]
+                       and p["bbox"][1] <= point[1] <= p["bbox"][3] for p in self.pictures)
+        return [line for line in self.lines
+                if not (line["start"] and line["end"]
+                        and (on_picture(line["start"]) or on_picture(line["end"])))]
+
     def is_diagram(self):
         free = [s for s in self.shapes if s["ph"] is None and s["paras"]]
-        return bool(self.lines) or len(free) >= _DIAGRAM_MIN_SHAPES
+        return bool(self.diagram_lines()) or len(free) >= _DIAGRAM_MIN_SHAPES
 
 
 # ---------- 投影片截圖 ----------
 
+def _render_libreoffice(path, assets, numbers, width, warnings):
+    """沒有 PowerPoint 時的替代做法：LibreOffice 轉成 PDF，再把指定頁轉成圖。"""
+    office = shutil.which("soffice") or shutil.which("libreoffice")
+    try:
+        import pypdfium2
+    except ImportError:
+        pypdfium2 = None
+    if not office or pypdfium2 is None:
+        warnings.append("這台電腦沒有 PowerPoint，也沒有 LibreOffice 加 PDF 套件，這次沒有產生投影片截圖"
+                        "（%d 頁含圖解或圖片）" % len(numbers))
+        return
+    os.makedirs(assets.dir_path, exist_ok=True)
+    try:
+        with tempfile.TemporaryDirectory() as work:
+            # 複製成固定檔名，避免來源檔名含特殊字元時找不到輸出
+            source = os.path.join(work, "deck" + os.path.splitext(path)[1])
+            shutil.copyfile(path, source)
+            subprocess.run([office, "--headless", "--convert-to", "pdf", "--outdir", work, source],
+                           check=True, capture_output=True, timeout=600)
+            document = pypdfium2.PdfDocument(os.path.join(work, "deck.pdf"))
+            try:
+                for number in numbers:
+                    if number <= len(document):
+                        page = document[number - 1]
+                        page.render(scale=width / page.get_width()).to_pil().save(
+                            os.path.join(assets.dir_path, "slide-%02d.png" % number), "PNG")
+            finally:
+                document.close()
+    except Exception as error:
+        warnings.append("用 LibreOffice 匯出投影片截圖失敗：%s" % error)
+
+
 def _render(path, assets, numbers, width, warnings):
-    """用本機的 PowerPoint 匯出指定投影片。回傳 {編號: 相對連結}。"""
+    """匯出指定投影片的整頁截圖。回傳 {編號: 相對連結}。"""
     if not numbers:
         return {}
     if os.name != "nt":
-        warnings.append("投影片截圖需要 Windows 與 PowerPoint，這次沒有產生截圖（%d 頁含圖解）"
-                        % len(numbers))
-        return {}
+        _render_libreoffice(path, assets, numbers, width, warnings)
+        return _rendered(assets, numbers)
     os.makedirs(assets.dir_path, exist_ok=True)
     env = dict(os.environ, TOMD_PPTX=os.path.abspath(path),
                TOMD_OUT=os.path.abspath(assets.dir_path),
@@ -429,6 +494,10 @@ def _render(path, assets, numbers, width, warnings):
             warnings.append("PowerPoint 匯出截圖失敗：%s" % (detail[-1] if detail else "未知原因"))
     except (OSError, subprocess.SubprocessError) as error:
         warnings.append("無法呼叫 PowerPoint 匯出截圖：%s" % error)
+    return _rendered(assets, numbers)
+
+
+def _rendered(assets, numbers):
     out = {}
     for number in numbers:
         file_name = "slide-%02d.png" % number
@@ -486,7 +555,7 @@ def convert(path, out_dir, options):
                     source_texts.extend(note_lines)
                     slides.append(slide)
 
-    wanted = [n for n, slide in enumerate(slides, 1) if slide.is_diagram()]
+    wanted = [n for n, slide in enumerate(slides, 1) if slide.is_visual()]
     rendered = {}
     if options.get("slide_images", True):
         rendered = _render(path, assets, wanted,
@@ -499,6 +568,7 @@ def convert(path, out_dir, options):
 
     charts = 0
     unclear_slides = []
+    overlay_slides = []       # 圖片上疊有標註，但沒有整頁截圖可以看
     for number, slide in enumerate(slides, 1):
         titles = [s for s in slide.shapes if s["ph"] in ("title", "ctrTitle") and s["paras"]]
         heading = "## Slide %d" % number
@@ -545,9 +615,17 @@ def convert(path, out_dir, options):
         if tree:
             out.append("**版面配置**（由上到下，同一列由左到右）：\n" + "\n".join(_layout_lines(tree)))
         for picture in pictures:
-            if tree and picture["bbox"]:
-                out.append("**%s**（位置：%s）" % (
-                    picture["label"], _position(picture["bbox"], slide_w, slide_h)))
+            shapes, lines = slide.overlays(picture)
+            marks = ""
+            if shapes or lines:
+                marks = "；圖上疊有 " + "、".join(
+                    text for text in (shapes and "%d 個圖案" % shapes, lines and "%d 條線" % lines) if text)
+                marks += "，標註內容請看投影片截圖" if number in rendered else "，這裡沒有呈現"
+                if number not in rendered and number not in overlay_slides:
+                    overlay_slides.append(number)
+            if (tree and picture["bbox"]) or marks:
+                where = _position(picture["bbox"], slide_w, slide_h) if picture["bbox"] else "不明"
+                out.append("**%s**（位置：%s%s）" % (picture["label"], where, marks))
             out.append("![%s](%s)" % (picture["alt"], picture["link"]))
         if slide.charts:
             charts += slide.charts
@@ -560,7 +638,7 @@ def convert(path, out_dir, options):
 
     result = mdutil.Result(
         "\n\n".join(out) + "\n", warnings,
-        {"slides": len(slides), "diagram_slides": len(wanted), "screenshots": len(rendered)},
+        {"slides": len(slides), "visual_slides": len(wanted), "screenshots": len(rendered)},
         source_texts)
     if unclear_slides:
         pages = "、".join(map(str, unclear_slides[:20])) + ("…" if len(unclear_slides) > 20 else "")
@@ -569,4 +647,11 @@ def convert(path, out_dir, options):
             "轉出的「版面配置」無法完整表達這些圖片的相對位置。請提醒使用者打開輸出檔確認這幾張投影片；"
             "如果位置關係很重要，請使用者在 PowerPoint 用「另存新檔」存成 PDF，再把那個 PDF 拿來轉。"
             % (len(unclear_slides), pages))
+    if overlay_slides:
+        pages = "、".join(map(str, overlay_slides[:20])) + ("…" if len(overlay_slides) > 20 else "")
+        result.notices.append(
+            "這份簡報有 %d 張投影片在圖片上疊了紅框、箭頭之類的標註（第 %s 張），但這次沒有產生投影片截圖，"
+            "標註的內容沒有出現在輸出。請提醒使用者打開輸出檔確認這幾張投影片；"
+            "如果標註很重要，請使用者在 PowerPoint 用「另存新檔」存成 PDF，再把那個 PDF 拿來轉。"
+            % (len(overlay_slides), pages))
     return result

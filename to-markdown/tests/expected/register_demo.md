@@ -3,7 +3,7 @@ source: "register_demo.xlsx"
 type: xlsx
 converter: "to-markdown 0.1.0"
 mode: fast
-sheets: ["Register", "Protocol"]
+sheets: ["Register", "Protocol", "Bugs"]
 hidden_sheets_skipped: ["tmp"]
 ---
 
@@ -39,8 +39,8 @@ Note: all registers reset to default on power-on.
 
 | Cmd | Length | Total |
 |---|---|---|
-| 0xA0 | 4 | 8 |
-| 0xA1 | 16 | 32 |
+| 0xA0 | 4 |  |
+| 0xA1 | 16 |  |
 
 **儲存格註解**
 
@@ -54,3 +54,16 @@ Note: all registers reset to default on power-on.
 |---|---|---|
 | 1 | Host → IC | 0xA0 0x00 0x1F |
 | 2 | IC → Host | 0x5A |
+
+## Sheet: Bugs
+
+### Table 1 (A1:D3)
+
+| ID | 標題 | 狀態 | 截圖 |
+|---|---|---|---|
+| BUG-011 | 開機後 LED 不亮 | Closed |  |
+| BUG-012 | 韌體更新到 62% 失敗 | Open |  |
+
+**圖片所在列（第 3 列）：** ID：BUG-012｜標題：韌體更新到 62% 失敗｜狀態：Open
+
+![圖片（錨定 D3）](register_demo_assets/img-002.png)

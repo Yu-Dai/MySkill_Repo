@@ -5,6 +5,7 @@
 """
 
 import datetime
+import os
 import sys
 
 from openpyxl import Workbook
@@ -58,6 +59,21 @@ proto = book.create_sheet("Protocol")
 proto.append(["Step", "Direction", "Payload"])
 proto.append([1, "Host → IC", "0xA0 0x00 0x1F"])
 proto.append([2, "IC → Host", "0x5A"])
+
+# 貼在資料列上的截圖，以及每張工作表都有的商標（應該被篩掉）
+from openpyxl.drawing.image import Image as XlImage
+figures = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vision_eval", "figures")
+bugs = book.create_sheet("Bugs")
+bugs.append(["ID", "標題", "狀態", "截圖"])
+bugs.append(["BUG-011", "開機後 LED 不亮", "Closed", ""])
+bugs.append(["BUG-012", "韌體更新到 62% 失敗", "Open", ""])
+shot = XlImage(os.path.join(figures, "ui.png"))
+shot.width, shot.height = 300, 173
+bugs.add_image(shot, "D3")
+for sheet in (reg, proto, bugs):
+    logo = XlImage(os.path.join(figures, "logo.png"))
+    logo.width, logo.height = 120, 30
+    sheet.add_image(logo, "M1")
 
 book.create_sheet("tmp").sheet_state = "hidden"
 book["tmp"]["A1"] = "scratch"

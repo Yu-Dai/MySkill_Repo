@@ -14,6 +14,7 @@ import collections
 import json
 import os
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -69,9 +70,30 @@ def precise_status(config):
     return True, "設定已填，連線測試通過"
 
 
-def ask_mode(config):
+def estimate(files, options):
+    """估計精準方式要請模型看幾張圖。回傳 (要看的張數, 已篩掉的張數)；估不出來回傳 None。"""
+    looks = skipped = 0
+    try:
+        with tempfile.TemporaryDirectory() as work:
+            for path in files:
+                ext = os.path.splitext(path)[1].lower()
+                if ext not in CONVERTERS:
+                    continue
+                # 投影片截圖很慢，這裡不實際匯出，直接用「需要截圖的投影片數」估計
+                result = CONVERTERS[ext](path, work, dict(options, mode="fast", slide_images=False,
+                                                          source_name=os.path.basename(path)))
+                images, pages = vision.count_targets(result.markdown)
+                looks += result.stats["visual_slides"] if ext.startswith(".pp") else images + pages
+                skipped += result.stats.get("images_skipped", 0)
+    except Exception:
+        return None
+    return looks, skipped
+
+
+def ask_mode(config, files):
     """沒有指定 --mode 時：不轉檔，印出要問使用者的問題。"""
     ready, detail = precise_status(config)
+    counts = estimate(files, config.get("output", {}))
     print("[需要先詢問使用者] 還沒有指定轉換方式，這次沒有轉換任何檔案。")
     print("請把下面的問題原樣問使用者，等使用者回答之後，")
     print("再加上 --mode fast 或 --mode precise 重新執行同一個指令。不要替使用者決定。")
@@ -79,6 +101,9 @@ def ask_mode(config):
     print("    要用哪一種方式轉換？")
     print("    1. 快速（預設）：只用腳本抽出文字、表格、圖片，幾秒內完成。")
     print("    2. 精準：另外請看圖模型描述每張圖、補上腳本抽不到的表格，圖多時需要幾分鐘。")
+    if counts:
+        print("       這次的檔案預估要請模型看 %d 張圖%s。" % (
+            counts[0], "（另有 %d 張商標、icon、浮水印之類的圖已經篩掉，不會看）" % counts[1] if counts[1] else ""))
     if ready:
         print("       目前可用。")
     else:
@@ -99,7 +124,7 @@ def check(config, config_path):
     if os.name == "nt":
         print("pptx 投影片截圖：需要本機的 PowerPoint，轉檔時才會實際呼叫")
     else:
-        print("pptx 投影片截圖：不可用（這台不是 Windows）")
+        print("pptx 投影片截圖：這台不是 Windows，有 LibreOffice 與 PDF 套件時會改用它們匯出")
     print("舊格式（xls、ppt、doc）：不支援，需要使用者先另存成 xlsx、pptx、docx")
 
     print("設定檔：%s（%s）" % (config_path, "存在" if config else "不存在或是空的"))
@@ -134,7 +159,7 @@ def main():
     if not args.inputs:
         parser.error("請給要轉換的檔案或資料夾")
     if mode is None:
-        return ask_mode(config)
+        return ask_mode(config, collect(args.inputs))
     if mode == "precise":
         problem = vision.validate(config)
         if problem:

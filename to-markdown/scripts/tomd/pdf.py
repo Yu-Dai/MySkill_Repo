@@ -15,6 +15,9 @@ from . import CONVERTER, mdutil
 
 _MARGIN = 0.07             # 頁面上下各 7% 視為頁首頁尾區
 _MIN_IMAGE_PT = 28         # 邊長小於這個值的圖片略過
+_REPEAT_IMAGE = 3          # 同一張圖在整份文件出現這麼多次以上，視為商標、icon、浮水印
+_BACKGROUND_AREA = 0.5     # 佔頁面面積超過這個比例、且該頁有文字的圖，視為底圖或浮水印
+_MAX_ASPECT = 12           # 長寬比超過這個值的圖，視為分隔線或色帶
 _RENDER_SCALE = 2          # 截圖解析度倍率（1 = 72 dpi）
 # 字距判斷依字級比例，否則字距緊的文件（例如部分原廠 datasheet）單字會黏在一起
 _TEXT = {"x_tolerance_ratio": 0.15}
@@ -209,8 +212,21 @@ def _analyse(page):
             continue
         if w * h > page_area * 0.85 and text_chars < 20:
             continue    # 整頁掃描圖，改用整頁截圖
-        record["images"].append((max(image["x0"], 0), max(image["top"], 0),
-                                 min(image["x1"], page.width), min(image["bottom"], page.height)))
+        middle = (image["top"] + image["bottom"]) / 2
+        if not zone_top < middle < zone_bottom:
+            skip = "在頁首頁尾區"
+        elif w * h > page_area * _BACKGROUND_AREA and text_chars >= 20:
+            skip = "底圖或浮水印"
+        elif max(w, h) / min(w, h) > _MAX_ASPECT:
+            skip = "分隔線或色帶"
+        else:
+            skip = None
+        stream = image.get("stream")
+        record["images"].append({
+            "bbox": (max(image["x0"], 0), max(image["top"], 0),
+                     min(image["x1"], page.width), min(image["bottom"], page.height)),
+            # PDF 重複使用同一張圖時，每次都是同一個物件
+            "id": getattr(stream, "objid", None) or id(image), "skip": skip})
 
     # 腳本處理不了的情況
     big_image = any((i["x1"] - i["x0"]) * (i["bottom"] - i["top"]) > page_area * 0.5
@@ -229,8 +245,6 @@ def _analyse(page):
             record["reasons"].append("含向量圖形，可能是圖表、方塊圖或時序圖")
         if _columnar_lines(words) >= 6:
             record["reasons"].append("可能含無框線表格")
-    if len(record["images"]) >= 2:
-        record["reasons"].append("含多張圖片，圖片之間的位置關係要看截圖")
 
     for kind, line in record["blocks"]:
         if kind == "line" and (line["bottom"] <= zone_top or line["top"] >= zone_bottom):
@@ -339,6 +353,21 @@ def convert(path, out_dir, options):
     threshold = max(3, n_pages * 0.3)
     repeated = {text for text, count in margin_counts.items() if count >= threshold}
 
+    # 篩掉不是內文的圖：商標、icon、浮水印、底圖、分隔線
+    uses = collections.Counter(image["id"] for record in records for image in record["images"])
+    skipped = collections.Counter()
+    for record in records:
+        kept = []
+        for image in record["images"]:
+            reason = "重複出現（商標、icon、浮水印）" if uses[image["id"]] >= _REPEAT_IMAGE else image["skip"]
+            if reason:
+                skipped[reason] += 1
+            else:
+                kept.append(image["bbox"])
+        record["images"] = kept
+        if len(kept) >= 2:
+            record["reasons"].append("含多張圖片，圖片之間的位置關係要看截圖")
+
     # 圖片與整頁截圖
     renderer = pdfium.PdfDocument(path)
     image_links = [[] for _ in records]
@@ -408,6 +437,8 @@ def convert(path, out_dir, options):
     return mdutil.Result(
         "\n\n".join(out) + "\n", warnings,
         {"pages": n_pages, "tables": sum(1 for r in records for k, _ in r["blocks"] if k == "table"),
-         "images": sum(len(links) for links in image_links),
+         "images": sum(len([l for l in links if l not in logos]) for links in image_links),
+         "images_skipped": sum(skipped.values()) + sum(
+             1 for links in image_links for l in links if l in logos),
          "page_screenshots": len(page_links)},
         sorted(source_texts))

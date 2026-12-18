@@ -1,5 +1,6 @@
 """xlsx 轉 Markdown。直接解析壓縮檔內的 XML，不依賴第三方套件。"""
 
+import collections
 import os
 import re
 import zipfile
@@ -264,6 +265,13 @@ def _render_sheet(sheet, out, source_texts, stats):
                   if img[0] is not None and r1 <= img[0] <= r2 and c1 <= img[1] <= c2]
         for img in inside:
             pending.remove(img)
+            # 貼在資料列上的圖（例如 bug 清單的截圖）：寫出它屬於哪一列，讀的人與看圖模型才知道圖在講什麼
+            if c1 != c2 and img[0] > r1:
+                pairs = ["%s：%s" % (mdutil.escape_cell(str(sheet.cells.get((r1, c), "")) or "欄 " + col_letters(c)),
+                                    mdutil.escape_cell(str(sheet.cells[(img[0], c)])))
+                         for c in range(c1, c2 + 1) if sheet.cells.get((img[0], c), "") != ""]
+                if pairs:
+                    out.append("**圖片所在列（第 %d 列）：** %s" % (img[0], "｜".join(pairs)))
             out.append("![圖片（錨定 %s）](%s)" % (_ref(img[0], img[1]), img[2]))
 
     for row, col, link in pending:
@@ -317,6 +325,14 @@ def convert(path, out_dir, options):
         ("hidden_sheets_skipped", skipped or None),
     ]), "# " + name]
 
+    # 同一張圖在整本活頁簿出現 3 次以上：每張工作表都有的商標，不輸出
+    uses = collections.Counter(link for sheet in sheets for _, _, link in sheet.images)
+    images_skipped = 0
+    for sheet in sheets:
+        kept = [image for image in sheet.images if uses[image[2]] < 3]
+        images_skipped += len(sheet.images) - len(kept)
+        sheet.images = kept
+
     source_texts, stats = [], []
     for sheet in sheets:
         _render_sheet(sheet, out, source_texts, stats)
@@ -328,5 +344,6 @@ def convert(path, out_dir, options):
     return mdutil.Result(
         "\n\n".join(out) + "\n", warnings,
         {"sheets": len(sheets), "tables": len(tables),
-         "rows": sum(item["rows"] for item in tables)},
+         "rows": sum(item["rows"] for item in tables),
+         "images": sum(len(sheet.images) for sheet in sheets), "images_skipped": images_skipped},
         source_texts)

@@ -83,7 +83,15 @@ body.sticky { display: flex; flex-direction: column; background: var(--surface);
 .sticky-bar .pager { font-size: 12.5px; font-variant-numeric: tabular-nums; min-width: 40px; text-align: center; color: var(--on-navy-2); }
 .sticky-bar .grow { align-self: stretch; }
 .sticky-bar .btn-primary { height: 30px; }
-.sticky-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 14px 4px; cursor: text; }
+.sticky-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 14px 4px; cursor: text; }
+/* 隨手記的工具列：貼齊視窗兩邊，按鈕比筆記本的小一號 */
+.sticky-body .milkdown .milkdown-top-bar { margin: 0 -14px 8px; padding: 0 4px; min-height: 36px; }
+.sticky-body .milkdown .milkdown-top-bar .top-bar-item { width: 28px; height: 28px; margin: 4px 2px; }
+.sticky-body .milkdown .milkdown-top-bar .top-bar-item svg { width: 20px; height: 20px; }
+.sticky-body .milkdown .milkdown-top-bar .top-bar-divider { height: 18px; margin: 0 4px; }
+.sticky-body .milkdown .milkdown-top-bar .top-bar-heading-selector { padding: 2px; }
+.sticky-body .milkdown .milkdown-top-bar .top-bar-heading-button { height: 28px; padding-left: 6px; }
+.sticky-body .milkdown .milkdown-top-bar .top-bar-heading-button .top-bar-heading-label { min-width: 0; font-size: 13px; }
 .sticky-body .milkdown .ProseMirror { min-height: 0; padding-bottom: 12px; }
 .sticky-body .milkdown .ProseMirror p { font-size: 14.5px; line-height: 1.65; padding: 2px 0; }
 .sticky-body .milkdown .ProseMirror h1 { font-size: 18px; margin: 14px 0 6px; }

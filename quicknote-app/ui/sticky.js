@@ -62,6 +62,7 @@ async function render() {
   const made = await mountNoteEditor(host, {
     md: p.md,
     blocks: false,
+    topBar: true,
     placeholder: '想到什麼就寫，貼圖也可以。寫完按 Esc 收起，內容會自動儲存。',
     dataDir: () => dataDir,
     onUpdate: touch,

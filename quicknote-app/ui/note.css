@@ -55,7 +55,17 @@
 .milkdown .ProseMirror > .is-new { box-shadow: -14px 0 0 -10px var(--ok); background: color-mix(in srgb, var(--ok-tint) 55%, transparent); border-radius: 3px; }
 
 /* 上方的工具列：黏在捲動區的頂端 */
-.milkdown .milkdown-top-bar { position: sticky; top: 0; z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line); padding: 4px 0; margin-bottom: 16px; }
+.milkdown .milkdown-top-bar { position: sticky; top: 0; z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line); padding: 4px 0; margin-bottom: 16px; flex-wrap: nowrap; }
+/* 固定一行，放不下的往右捲；捲軸不顯示，改用兩端的箭頭提示 */
+.milkdown .milkdown-top-bar .top-bar-inner { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; min-width: 0; }
+.milkdown .milkdown-top-bar .top-bar-inner::-webkit-scrollbar { display: none; }
+.milkdown .milkdown-top-bar .top-bar-heading-dropdown { position: fixed; }
+.milkdown .milkdown-top-bar .top-bar-more { position: absolute; top: 0; bottom: 0; width: 44px; display: flex; align-items: center; border: 0; padding: 0 4px; color: var(--ink-2); cursor: pointer; }
+.milkdown .milkdown-top-bar .top-bar-more[hidden] { display: none; }
+.milkdown .milkdown-top-bar .top-bar-more.prev { left: 0; justify-content: flex-start; background: linear-gradient(to left, transparent, var(--surface) 45%); }
+.milkdown .milkdown-top-bar .top-bar-more.next { right: 0; justify-content: flex-end; background: linear-gradient(to right, transparent, var(--surface) 45%); }
+.milkdown .milkdown-top-bar .top-bar-more:hover { color: var(--ink); }
+.milkdown .milkdown-top-bar .top-bar-more svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 /* 唯讀顯示（待整理清單裡的隨手記） */
 .note-view .milkdown .ProseMirror { min-height: 0; }

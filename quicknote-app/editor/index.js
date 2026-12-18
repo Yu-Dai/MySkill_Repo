@@ -187,6 +187,54 @@ function blockEditConfig() {
   };
 }
 
+// 上方工具列固定一行：放不下的往右捲。兩端出現箭頭表示那一邊還有，滑鼠滾輪也能左右捲。
+function scrollableTopBar(element) {
+  const bar = element.querySelector('.milkdown-top-bar');
+  const inner = bar?.querySelector('.top-bar-inner');
+  if (!inner) return () => {};
+  const arrow = (side, label, d) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `top-bar-more ${side}`;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+    // 不搶走編輯器的游標
+    button.addEventListener('mousedown', (e) => e.preventDefault());
+    button.addEventListener('click', () => inner.scrollBy({ left: (side === 'prev' ? -1 : 1) * Math.max(120, inner.clientWidth * 0.7), behavior: 'smooth' }));
+    bar.append(button);
+    return button;
+  };
+  const prev = arrow('prev', '前面的工具', 'M15 5l-7 7 7 7');
+  const next = arrow('next', '更多工具', 'M9 5l7 7-7 7');
+  const update = () => {
+    const rest = inner.scrollWidth - inner.clientWidth - inner.scrollLeft;
+    prev.hidden = inner.scrollLeft < 2;
+    next.hidden = rest < 2;
+  };
+  inner.addEventListener('scroll', update, { passive: true });
+  inner.addEventListener('wheel', (e) => {
+    if (inner.scrollWidth <= inner.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    e.preventDefault();
+    inner.scrollLeft += e.deltaY;
+  }, { passive: false });
+  const resize = new ResizeObserver(update);
+  resize.observe(inner);
+  // 標題選單會被橫向捲動的範圍裁掉，打開時改成依視窗定位
+  const place = () => {
+    const menu = bar.querySelector('.top-bar-heading-dropdown');
+    const anchor = bar.querySelector('.top-bar-heading-selector');
+    if (!menu || !anchor) return;
+    const r = anchor.getBoundingClientRect();
+    menu.style.top = `${r.bottom}px`;
+    menu.style.left = `${Math.max(4, Math.min(r.left, window.innerWidth - menu.offsetWidth - 4))}px`;
+  };
+  const watch = new MutationObserver(() => { place(); update(); });
+  watch.observe(inner, { childList: true, subtree: true });
+  update();
+  return () => { resize.disconnect(); watch.disconnect(); };
+}
+
 async function create({ element, markdown = '', oldMarkdown = '', placeholder: hint = '', topBar: withTopBar = false, blocks = true, readonly = false,
   resolveImage = (url) => url, uploadImage = null, onUpdate = null, onLink = null }) {
   let oldKeys = null;
@@ -264,6 +312,8 @@ async function create({ element, markdown = '', oldMarkdown = '', placeholder: h
     if (!button.title && TOP_BAR_LABELS[i - 1]) button.title = TOP_BAR_LABELS[i - 1];
   });
 
+  const stopTopBar = scrollableTopBar(element);
+
   const run = (command) => {
     const v = view();
     const done = command(v.state, v.dispatch, v);
@@ -305,7 +355,7 @@ async function create({ element, markdown = '', oldMarkdown = '', placeholder: h
       }
       return failed;
     },
-    destroy: () => builder.destroy(),
+    destroy: () => { stopTopBar(); return builder.destroy(); },
   };
 }
 

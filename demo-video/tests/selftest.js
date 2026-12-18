@@ -27,10 +27,19 @@ const jsonl = (file, rows) => fs.writeFileSync(file, rows.map((row) => JSON.stri
 
 (async () => {
   // 素材：檔名刻意帶空白與中文，確認路徑處理沒問題
-  let step = run('render', path.join(root, 'tests', 'fixture', 'storyboard.json'), `--out=${path.join(out, '螢幕 錄影.mp4')}`);
+  const fixture = path.join(root, 'tests', 'fixture', 'storyboard.json');
+  run('check', fixture);
+  let step = run('render', fixture, '--confirmed', `--out=${path.join(out, '螢幕 錄影.mp4')}`);
   const produced = fs.readdirSync(out).find((name) => /^螢幕 錄影\.(mp4|webm)$/.test(name));
   record('準備素材：產生一段當作螢幕錄影的影片', step.ok && !!produced && fs.statSync(path.join(out, produced)).size > 50000, step.ok ? `輸出 ${produced}` : step.text);
   if (!produced) return finish();
+
+  // record 分兩步：沒說明就不錄；--prepare 只印說明並記下計畫
+  const raw = path.join(out, 'demo-raw.mp4');
+  const bare = run('record', `--out=${raw}`);
+  const prepared = spawnSync(process.execPath, [demo, 'record', '--prepare', `--out=${raw}`, '--points=新增項目;標記完成', '--mark-key=f8'], { encoding: 'utf8', env: { ...process.env, DEMO_VIDEO_SELFTEST: '1' } });
+  const said = prepared.stdout || '';
+  record('record：沒指定步驟時擋下；--prepare 印出小抄與按鍵、不錄影', !bare.ok && bare.text.includes('--prepare') && prepared.status === 0 && said.includes('第 2 段：標記完成') && said.includes('按 F8') && said.includes('Ctrl+Alt+F10') && said.includes('record --go') && fs.existsSync(raw.replace(/\.mp4$/, '.record.plan.json')) && !fs.existsSync(raw), prepared.status === 0 ? '' : bare.text + said + prepared.stderr);
   const footage = path.join(out, produced);
   const events = footage.replace(/\.[^.]+$/, '') + '.events.jsonl';
   const draft = path.join(out, 'draft.json');
@@ -50,6 +59,7 @@ const jsonl = (file, rows) => fs.writeFileSync(file, rows.map((row) => JSON.stri
   // 錄完：紀錄的時鐘比影片早 1 秒開始（end 比影片長度多 1），螢幕是 2560x1440、影片是 1920x1080
   const duration = Number((/，([\d.]+) 秒；/.exec(run('post', `--video=${footage}`, '--events=' + writeEmpty(), `--out=${path.join(out, 'probe.json')}`).text) || [])[1]);
   jsonl(events, [meta, { type: 'down', t: 5.0, x: 640 - 2560, y: 480 }, { type: 'down', t: 6.0, x: 300, y: 300 }, { type: 'mark', t: 9.0 }, { type: 'down', t: 12.0, x: 1920 - 2560, y: 960 }, { type: 'end', t: duration + 1 }]);
+  fs.writeFileSync(footage.replace(/\.[^.]+$/, '') + '.record.plan.json', JSON.stringify({ at: Date.now(), points: ['新增項目', '標記完成'], markKey: 'F9', window: false }));
   step = run('post', `--video=${footage}`, `--out=${draft}`, '--max=12');
   let board = null;
   try { board = JSON.parse(fs.readFileSync(draft, 'utf8')); } catch (err) { /* 下面會記為失敗 */ }
@@ -58,7 +68,7 @@ const jsonl = (file, rows) => fs.writeFileSync(file, rows.map((row) => JSON.stri
   const before = board && board.scenes[0].steps[tapAt - 1];
   const taps = board ? board.scenes[0].steps.filter((s) => s.do === 'tap').length : 0; // 點在別的螢幕上的那一下不該算進來
   const sheetsOk = board && board.scenes.every((scene) => scene.seen === 'TODO' && fs.existsSync(path.join(out, scene._frames)));
-  const aligned = !!zoom && zoom.at[0] === 480 && zoom.at[1] === 360 && before && Math.abs(before.to - 4.0) < 0.05 && board.scenes.length === 2 && taps === 1 && sheetsOk;
+  const aligned = !!zoom && zoom.at[0] === 480 && zoom.at[1] === 360 && before && Math.abs(before.to - 4.0) < 0.05 && board.scenes.length === 2 && taps === 1 && sheetsOk && board.scenes[1]._point === '標記完成';
   record('post：只算錄到的那個螢幕上的點擊，換算位置與時間，每個場景輸出一張圖', step.ok && aligned, step.ok && aligned ? '' : step.text + JSON.stringify(board && board.scenes[0].steps));
 
   step = run('frames', `--video=${footage}`, '--every=4', `--out=${path.join(out, 'frames.png')}`);
@@ -76,7 +86,13 @@ const jsonl = (file, rows) => fs.writeFileSync(file, rows.map((row) => JSON.stri
     fs.writeFileSync(draft, JSON.stringify(filled, null, 2));
     const passed = run('check', draft);
     record('check：留著 TODO 或沒寫 seen 時擋下，填好後通過', !blocked.ok && blocked.text.includes('TODO') && !noSeen.ok && noSeen.text.includes('seen') && passed.ok, passed.ok ? '' : passed.text);
-    step = run('render', draft, `--out=${path.join(out, 'final.mp4')}`);
+    const table = passed.text.includes('【影片草稿】') && passed.text.includes('| 第 1 段 |') && passed.text.includes('測試字幕');
+    const unconfirmed = run('render', draft, `--out=${path.join(out, 'final.mp4')}`);
+    fs.writeFileSync(draft, JSON.stringify(filled, null, 2) + '\n'); // check 之後又改過
+    const stale = run('render', draft, '--confirmed', `--out=${path.join(out, 'final.mp4')}`);
+    record('check 印出給使用者看的草稿表；沒有 --confirmed、或 check 之後改過，render 擋下', table && !unconfirmed.ok && unconfirmed.text.includes('--confirmed') && !stale.ok && stale.text.includes('改過'), table ? unconfirmed.text + stale.text : passed.text);
+    run('check', draft);
+    step = run('render', draft, '--confirmed', `--out=${path.join(out, 'final.mp4')}`);
     record('render：輸出影片與總覽圖', step.ok && fs.readdirSync(out).some((name) => /^final\.(mp4|webm)$/.test(name)) && fs.existsSync(path.join(out, 'final-sheet.png')), step.ok ? '' : step.text);
   }
   finish();

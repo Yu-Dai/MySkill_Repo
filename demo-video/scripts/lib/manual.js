@@ -49,6 +49,49 @@ function tail(file, lines = 12) {
   return text.replace(/^\uFEFF/, '').replace(/\x1b\[[0-9;]*m/g, '').trim().split(/\r?\n/).filter((line) => line.trim()).slice(-lines).join('\n    ');
 }
 const outputPathOf = (video) => video.replace(/\.[^.\\/]+$/, '') + '.record.out.log';
+const planPathOf = (video) => video.replace(/\.[^.\\/]+$/, '') + '.record.plan.json';
+const STOP_KEY = 'Ctrl+Alt+F10';
+
+/** 讀 record --prepare 留下的錄影計畫（使用者列的重點、換場鍵、錄螢幕或視窗）。超過十二小時就當作沒有。 */
+function readPlan(video) {
+  try {
+    const plan = JSON.parse(fs.readFileSync(planPathOf(video), 'utf8'));
+    return Date.now() - plan.at < 12 * 3600 * 1000 ? plan : null;
+  } catch (err) { return null; }
+}
+
+function markKeyOf(flags, fallback) {
+  const raw = flags['mark-key'] != null && flags['mark-key'] !== true ? String(flags['mark-key']) : (process.env.DEMO_VIDEO_MARK_KEY || fallback || 'F9');
+  const match = /^F(\d{1,2})$/i.exec(raw.trim());
+  if (!match || Number(match[1]) < 1 || Number(match[1]) > 12 || Number(match[1]) === 10) throw new Blocked(`換場鍵「${raw}」不能用。`, '換場鍵只支援 F1 到 F12 的單鍵；F10 會叫出大多數程式的選單，而且結束錄影用的是 Ctrl+Alt+F10。', '改成 --mark-key=F8 這樣的寫法（F1–F9、F11、F12 擇一），或不寫就用 F9。', '不要改 scripts 裡的檔案來支援別的按鍵。');
+  return 'F' + Number(match[1]);
+}
+
+/** 錄影前要讓使用者先知道的事。文字固定由這裡產生，模型只負責轉告。 */
+function briefing(plan) {
+  const where = plan.window ? '倒數結束時「在最前面的那個視窗」' : '倒數結束時「滑鼠所在的那個螢幕」';
+  const sheet = plan.points.map((point, i) => `  第 ${i + 1} 段：${point} → 做完${i + 1 < plan.points.length ? `按 ${plan.markKey}` : `按 ${STOP_KEY} 結束`}`).join('\n');
+  return [
+    '【錄影小抄】照這個順序操作：',
+    sheet,
+    '',
+    '【接下來會發生什麼】',
+    `  1. 你說「準備好了」之後，我才會啟動錄影。`,
+    `  2. 螢幕中央會跳出倒數 5、4、3、2、1，倒數畫面上也會寫著按鍵。這 5 秒請${plan.window ? '點一下要錄的視窗，讓它在最前面' : '把滑鼠移到要錄的那個螢幕'}。`,
+    '  3. 聽到一聲長嗶就是開始錄了。',
+    '',
+    '【你的操作會變成影片裡的什麼】',
+    `  - 錄的範圍：${where}，其他地方不會入鏡。`,
+    '  - 點一下滑鼠：鏡頭會推近到你點的位置。',
+    `  - 按 ${plan.markKey}：切到下一段，配下一句字幕（會嗶一聲表示有收到）。`,
+    '  - 每個重點做完停 1 到 2 秒：字幕才有時間被看完。',
+    '  - 中間沒有操作的長空檔：會自動快轉，不用趕。',
+    `  - 按 ${STOP_KEY}：結束錄影。`,
+    '  - 做錯了：不用停，把那一段重做一次，錄完告訴我哪一段不要；或結束後說要重錄。',
+    '',
+    `【換場鍵】預設是 ${plan.markKey}。這個鍵也會送到你正在示範的軟體；如果那個軟體本來就會對 ${plan.markKey} 有反應（例如 Excel、Outlook、程式開發工具），跟我說，可以換成別的鍵。`,
+  ].join('\n');
+}
 
 /** 目前的執行政策允許跑本機腳本時，就不另外指定；不允許時才在這一次執行放寬。 */
 function policyArgs() {
@@ -71,20 +114,39 @@ async function record({ flags }) {
   if (flags.window == null && process.env.DEMO_VIDEO_TARGET === 'window') flags.window = true;
   if (flags.out == null && process.env.DEMO_VIDEO_OUT) flags.out = process.env.DEMO_VIDEO_OUT; // record.cmd 被 record 開起來時，路徑從這裡傳
   const out = path.resolve(need(flags, 'out', 'demo-raw.mp4'));
-  if (process.platform !== 'win32') throw new Blocked('record 只能在 Windows 上執行。', '它靠 Windows 的螢幕擷取與 PowerShell。', '在其他系統請使用者用任何工具錄好螢幕，再直接執行 post --video=<錄影檔>。', '不要自己寫錄影程式。');
+  const rel = path.relative(process.cwd(), out) || out;
+  if (!flags.foreground && !flags.prepare && !flags.go) throw new Blocked('record 要分兩步執行，這次沒有指定是哪一步。', '指令一執行就會開始倒數錄影。使用者要先知道會發生什麼、要按哪些鍵，才不會手忙腳亂。', `先執行 node scripts/demo.js record --prepare --out="${rel}" --points="重點一;重點二;重點三"（要只錄一個視窗就再加 --window），把它印出的說明轉告使用者。等使用者說準備好了，再執行 record --go。`, '不要沒有先說明就開始錄影。');
+  // 測試用：DEMO_VIDEO_SELFTEST=1 時讓 --prepare 在非 Windows 上也能跑，只檢查說明文字
+  if (process.platform !== 'win32' && !(flags.prepare && process.env.DEMO_VIDEO_SELFTEST === '1')) throw new Blocked('record 只能在 Windows 上執行。', '它靠 Windows 的螢幕擷取與 PowerShell。', '在其他系統請使用者用任何工具錄好螢幕，再直接執行 post --video=<錄影檔>。', '不要自己寫錄影程式。');
   const ffmpeg = core.findFfmpeg();
   if (!ffmpeg || !ffmpeg.full) throw new Blocked('找不到可以錄螢幕的 ffmpeg。', '錄影靠 vendor/ffmpeg 裡隨附的 ffmpeg。', '確認這個 skill 的 vendor/ffmpeg 資料夾裡有 ffmpeg.exe.gz（沒有的話重新取得整個 skill）。', '不要改用別的方式錄影，也不要自己寫錄影程式。');
   fs.mkdirSync(path.dirname(out), { recursive: true });
+
+  if (flags.prepare) {
+    const points = String(flags.points === true || flags.points == null ? '' : flags.points).split(/[;；|｜\n]/).map((point) => point.trim()).filter(Boolean);
+    if (points.length === 0) throw new Blocked('少了 --points：使用者想讓觀眾記住的重點。', '錄影小抄和之後的核對都靠這份清單：每個重點會是影片裡的一段。', '把使用者列的重點照操作順序用分號隔開，例如 --points="重點一;重點二;重點三"。使用者還沒說要展示什麼的話，先問清楚；使用者說不出來、要自由操作時寫 --points="自由操作"。', '不要自己編重點。');
+    const plan = { at: Date.now(), points, markKey: markKeyOf(flags), window: !!flags.window };
+    fs.writeFileSync(planPathOf(out), JSON.stringify(plan, null, 2) + '\n');
+    console.log('還沒有開始錄影。請把下面四個【】段落原文照貼給使用者：四段都要有、每一條都要有，不要濃縮，也不要改寫成自己的話。貼完就停下來等使用者回覆。\n');
+    console.log(briefing(plan));
+    console.log(`\n轉告之後停下來，等使用者回覆：\n  - 使用者說準備好了 → 執行 node scripts/demo.js record --go --out="${rel}"\n  - 使用者想改重點、換場鍵，或改成錄${plan.window ? '整個螢幕' : '單一視窗'} → 用新的內容重新執行 record --prepare（換場鍵用 --mark-key=F8 這樣的寫法）\n在使用者說準備好之前，不要執行 record --go。`);
+    return;
+  }
+
+  const plan = readPlan(out);
+  if (flags.go && !plan) throw new Blocked('還沒有向使用者說明錄影方式。', '找不到這支影片的錄影計畫：record --prepare 還沒執行過（或已經是十二小時以前的事）。', `先執行 node scripts/demo.js record --prepare --out="${rel}" --points="重點一;重點二"，把說明轉告使用者，等使用者說準備好了再執行 record --go。`, '不要跳過說明直接錄影。');
+  const window = plan ? plan.window : !!flags.window;
+  const markKey = markKeyOf(flags, plan && plan.markKey);
   const status = statusPathOf(out);
   const output = outputPathOf(out);
   for (const old of [out, eventsPathOf(out), status, output]) if (fs.existsSync(old)) fs.unlinkSync(old); // 舊的檔案留著會讓人誤以為這次有錄到
   const script = path.join(__dirname, '..', 'record-screen.ps1');
-  const args = ['-NoProfile', ...policyArgs(), '-File', script, '-Out', out, '-Ffmpeg', ffmpeg.bin, '-Encoder', ffmpeg.h264, '-Status', status, '-Target', flags.window ? 'window' : 'screen'];
-  const what = flags.window ? '倒數結束時在最前面的那個視窗' : '倒數結束時滑鼠所在的那個螢幕';
-  const next = `node scripts/demo.js post --video="${out}" --out=draft.json`;
+  const args = ['-NoProfile', ...policyArgs(), '-File', script, '-Out', out, '-Ffmpeg', ffmpeg.bin, '-Encoder', ffmpeg.h264, '-Status', status, '-Target', window ? 'window' : 'screen', '-MarkKey', markKey];
+  const what = window ? '倒數結束時在最前面的那個視窗' : '倒數結束時滑鼠所在的那個螢幕';
+  const next = `node scripts/demo.js post --video="${rel}" --out=draft.json`;
 
   if (flags.foreground) {
-    console.log(`倒數 3 秒後開始錄：${what}。Ctrl+Alt+F9 換場，Ctrl+Alt+F10 結束。`);
+    console.log(`倒數 5 秒後開始錄：${what}。${markKey} 換場，${STOP_KEY} 結束。`);
     const done = spawnSync('powershell.exe', [...args, '-Pause'], { stdio: 'inherit' });
     const final = readStatus(status);
     if (done.error || final.state !== 'done') throw startFailure(final, status, out, done.error && done.error.message);
@@ -96,12 +158,12 @@ async function record({ flags }) {
   // （直接把 PowerShell 當成背景程序啟動，在實測的電腦上會一啟動就結束。）
   let spawnError = null, exited = null;
   // 在 scripts 資料夾裡執行，指令列就不用帶任何路徑（避開空白與中文路徑的引號問題）
-  const child = spawn('cmd.exe', ['/d', '/s', '/c', '"start "demo-video" cmd /c record.cmd"'], { cwd: path.join(__dirname, '..'), stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true, env: { ...process.env, DEMO_VIDEO_OUT: out, DEMO_VIDEO_TARGET: flags.window ? 'window' : 'screen' } });
+  const child = spawn('cmd.exe', ['/d', '/s', '/c', '"start "demo-video" cmd /c record.cmd"'], { cwd: path.join(__dirname, '..'), stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true, env: { ...process.env, DEMO_VIDEO_OUT: out, DEMO_VIDEO_TARGET: window ? 'window' : 'screen', DEMO_VIDEO_MARK_KEY: markKey } });
   child.on('error', (err) => { spawnError = err.message; });
   child.on('exit', (code) => { if (code !== 0) exited = code; }); // start 本身馬上結束是正常的
   // 等它走完倒數、ffmpeg 真的開始錄；任何一步失敗都會在這段時間內看得出來
   let current = { state: null };
-  for (let waited = 0; waited < 25000; waited += 250) {
+  for (let waited = 0; waited < 30000; waited += 250) {
     await sleep(250);
     current = readStatus(status);
     if (spawnError || exited != null || current.state === 'recording' || current.state === 'error') break;
@@ -111,7 +173,7 @@ async function record({ flags }) {
   if (current.state !== 'recording') throw startFailure(current, status, out, spawnError, exited);
   console.log(`錄影已經開始（已確認錄影程式在執行）。錄的範圍：${current.area || what}\n影片會存到：${out}`);
   if (exited != null) console.log('注意：錄影程式剛剛已經結束了，請問使用者是不是已經按了結束。');
-  console.log(`請把下面這段話轉告使用者，然後等使用者說「錄好了」，不要自己繼續：\n  - 會跳出一個錄影視窗，倒數 3、2、1 之後聽到一聲長嗶就是開始錄了，視窗會自己縮到工作列\n  - 錄的是${what}，其他地方不會入鏡\n  - 照想展示的順序操作一遍，慢一點、每個重點停一下\n  - 每換一個重點按 Ctrl+Alt+F9（會嗶一聲，之後變成一個場景）\n  - 全部做完按 Ctrl+Alt+F10 結束，錄影視窗會再跳出來顯示完成`);
+  console.log(`使用者正在操作，現在只要回一句短的：「開始錄了。${markKey} 換場，${STOP_KEY} 結束，錄完跟我說。」然後停下來等使用者說「錄好了」，不要自己繼續。`);
   console.log(`使用者說錄好之後的下一步：${next}`);
 }
 
@@ -150,7 +212,7 @@ function readEvents(file) {
   const end = rows.find((row) => row.type === 'end');
   if (meta.tool === 'record-screen' && !end) {
     if (meta.pid && !alive(meta.pid)) throw new Blocked('錄影被中斷了：錄影程式已經不在，但沒有留下結束的記號。', '錄影程式是被強制關掉的（視窗被關掉，或啟動它的工具在指令結束時把它一起關了），這種情況影片檔是壞的。', `重新錄一次。${MANUAL_START}`, '不要拿這個不完整的檔案往下做。');
-    throw new Blocked('錄影還沒結束。', '滑鼠紀錄裡還沒有結束的記號，影片檔這時候是不完整的。', '請使用者按 Ctrl+Alt+F10 結束錄影，等使用者說錄好了再執行一次。', '不要拿還在錄的檔案往下做。');
+    throw new Blocked('錄影還沒結束。', '滑鼠紀錄裡還沒有結束的記號，影片檔這時候是不完整的。', `請使用者按 ${STOP_KEY} 結束錄影，等使用者說錄好了再執行一次。`, '不要拿還在錄的檔案往下做。');
   }
   return { meta, end: end ? end.t : null, clicks: rows.filter((row) => row.type === 'down'), marks: rows.filter((row) => row.type === 'mark').map((row) => row.t) };
 }
@@ -227,23 +289,30 @@ async function post({ flags }) {
   const dir = path.dirname(out);
   const shots = out.replace(/\.[^.\\/]+$/, '') + '-frames';
   const scenes = [], sheets = [];
+  const plan = readPlan(video);
+  const points = plan && !(plan.points.length === 1 && plan.points[0] === '自由操作') ? plan.points : null;
+  const matched = points && points.length === bounds.length - 1; // 段數對得上時，每一段標上使用者說的重點
   for (let i = 0; i + 1 < bounds.length; i++) {
     const [start, end] = [bounds[i], bounds[i + 1]];
     const inScene = clicks.filter((c) => c.t >= start && c.t < end);
     const file = path.join(shots, `scene-${String(i + 1).padStart(2, '0')}.png`);
     sheets.push({ file, columns: 1, width: 1280, cells: sceneTimes(start, end, inScene).map((t) => ({ t, label: `場景 ${i + 1}｜影片第 ${t.toFixed(1)} 秒` })) });
     // 欄位的順序就是填寫的順序：先看圖、寫下看到什麼，再寫字幕
-    scenes.push({ source: 'footage', _frames: path.relative(dir, file).split(path.sep).join('/'), _time: `${start.toFixed(1)}–${end.toFixed(1)} 秒`, seen: TODO_SEEN, caption: TODO_CAPTION, sub: '', hold: 0.2, steps: footageSteps(start, end, inScene) });
+    scenes.push({ source: 'footage', _frames: path.relative(dir, file).split(path.sep).join('/'), _time: `${start.toFixed(1)}–${end.toFixed(1)} 秒`, ...(matched ? { _point: points[i] } : {}), seen: TODO_SEEN, caption: TODO_CAPTION, sub: '', hold: 0.2, steps: footageSteps(start, end, inScene) });
   }
   await stills(video, sheets);
-  const board = { title: 'TODO', tagline: 'TODO', outro: '', maxSeconds: Number(flags.max) || 60, layout: 'wide', sources: { footage: { video: path.relative(dir, video) || path.basename(video) } }, scenes };
+  // 要在交付草稿時告訴使用者的事，check 會跟草稿表一起印出來
+  const notes = [];
+  if (auto.length > 0) notes.push(`錄影時沒有按換場鍵，這 ${scenes.length} 段是程式照操作之間的停頓自動分的。`);
+  if (points && !matched) notes.push(`你列了 ${points.length} 個重點（${points.join('、')}），錄到的是 ${scenes.length} 段，數量對不上：可能少按或多按了換場鍵，或有重點沒錄到。`);
+  const board = { title: 'TODO', tagline: 'TODO', outro: '', ...(points ? { _points: points } : {}), _notes: notes, maxSeconds: Number(flags.max) || 60, layout: 'wide', sources: { footage: { video: path.relative(dir, video) || path.basename(video) } }, scenes };
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(out, JSON.stringify(board, null, 2) + '\n');
   console.log(`影片 ${info.width}x${info.height}，${info.duration.toFixed(1)} 秒；點擊 ${clicks.length} 次，換場標記 ${marks.length} 個。`);
   console.log(`已寫出分鏡表草稿：${out}（${scenes.length} 個場景）`);
   console.log(`每個場景的畫面：\n${sheets.map((sheet, i) => `  場景 ${i + 1}：${sheet.file}`).join('\n')}`);
-  console.log(`下一步，一個場景一個場景做：\n  1. 打開那個場景的圖（每張有 ${sheets[0].cells.length} 格，由上到下是時間順序）。\n  2. 在草稿那個場景的 seen 寫下圖裡實際看到的事：是什麼軟體、使用者做了什麼、畫面出現什麼。要引用圖上看得到的文字。\n  3. 根據 seen 寫 caption 和 sub。\n  全部場景做完，再填最上面的 title、tagline，然後執行 node scripts/demo.js check ${path.basename(out)}`);
-  if (auto.length > 0) console.log(`注意：錄影裡沒有換場標記，已經照操作之間的停頓自動分成 ${scenes.length} 段。分段是程式猜的：每一段照圖裡實際看到的寫，交付時告訴使用者這次是自動分段。`);
+  console.log(`下一步，一個場景一個場景做：\n  1. 打開那個場景的圖（每張有 ${sheets[0].cells.length} 格，由上到下是時間順序）。\n  2. 在草稿那個場景的 seen 寫下圖裡實際看到的事：是什麼軟體、使用者做了什麼、畫面出現什麼。要引用圖上看得到的文字。\n  3. 根據 seen 寫 caption 和 sub。${matched ? '場景裡的 _point 是使用者說這一段想講的重點：字幕要講它，但只能寫圖裡看得到的；圖裡看不到那個重點就照實寫，並記下來告訴使用者。' : ''}\n  全部場景做完，再填最上面的 title、tagline，然後執行 node scripts/demo.js check ${path.basename(out)}`);
+  for (const note of notes) console.log(`注意：${note}每一段照圖裡實際看到的寫；check 會把這件事跟草稿表一起印出來，要轉告使用者。`);
   if (clicks.length === 0) console.log('注意：沒有滑鼠紀錄，所以沒有自動推近。想強調某個位置時，照 references/storyboard.md 加 zoom。');
 }
 

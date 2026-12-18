@@ -5,8 +5,9 @@
   -Target screen : records the monitor the mouse pointer is on when the countdown ends.
   -Target window : records the area of the window that is in front at that moment.
 
-  Keys:  Ctrl+Alt+F9 = mark a new scene,  Ctrl+Alt+F10 = stop.
-  Only the state of the left mouse button, Ctrl, Alt, F9 and F10 is polled.
+  Keys:  F9 (or the key given with -MarkKey) = mark a new scene,  Ctrl+Alt+F10 = stop.
+  Only the state of the left mouse button, Ctrl, Alt, F10 and the mark key is polled.
+  The keys are only watched, not intercepted: the application in front receives them too.
   No keyboard hook is installed and nothing that is typed is recorded.
 
   Every stage is written to the -Status file (pid=, state=...), so the caller can
@@ -20,7 +21,8 @@ param(
   [int]$Fps = 30,
   [string]$Ffmpeg = "ffmpeg",
   [string]$Encoder = "libopenh264",
-  [int]$Countdown = 3,
+  [int]$Countdown = 5,
+  [string]$MarkKey = "F9",
   [string]$Status = "",
   [ValidateSet("screen", "window")][string]$Target = "screen",
   [switch]$Pause,
@@ -86,7 +88,11 @@ try {
   # logged click positions use the same coordinates.
   try { [DemoVideo.Native]::SetProcessDpiAwareness(2) | Out-Null } catch { [DemoVideo.Native]::SetProcessDPIAware() | Out-Null }
 
-  $VK_LBUTTON = 0x01; $VK_CONTROL = 0x11; $VK_MENU = 0x12; $VK_F9 = 0x78; $VK_F10 = 0x79
+  $VK_LBUTTON = 0x01; $VK_CONTROL = 0x11; $VK_MENU = 0x12; $VK_F10 = 0x79
+  # F1..F12 are 0x70..0x7B. Anything else falls back to F9.
+  $VK_MARK = 0x78
+  if ($MarkKey -match "^[Ff](\d{1,2})$") { $n = [int]$Matches[1]; if ($n -ge 1 -and $n -le 12 -and $n -ne 10) { $VK_MARK = 0x6F + $n } else { $MarkKey = "F9" } } else { $MarkKey = "F9" }
+  $MarkKey = $MarkKey.ToUpper()
   function Test-Key([int]$key) { return ([DemoVideo.Native]::GetAsyncKeyState($key) -band 0x8000) -ne 0 }
 
   $outPath = [System.IO.Path]::GetFullPath($Out)
@@ -101,7 +107,7 @@ try {
   Write-Host ""
   Write-Host "  demo-video screen recorder"
   Write-Host "  --------------------------"
-  Write-Host "  Ctrl+Alt+F9   mark a new scene"
+  Write-Host "  $MarkKey            mark a new scene"
   Write-Host "  Ctrl+Alt+F10  stop recording"
   Write-Host ""
   Report "state=countdown"
@@ -110,11 +116,20 @@ try {
     try {
       $banner = New-Object System.Windows.Forms.Form
       $banner.FormBorderStyle = "None"; $banner.StartPosition = "CenterScreen"; $banner.TopMost = $true; $banner.ShowInTaskbar = $false
-      $banner.Width = 420; $banner.Height = 300; $banner.BackColor = "MidnightBlue"; $banner.Opacity = 0.9
+      $banner.Width = 560; $banner.Height = 360; $banner.BackColor = "MidnightBlue"; $banner.Opacity = 0.9
       $digit = New-Object System.Windows.Forms.Label
       $digit.Dock = "Fill"; $digit.TextAlign = "MiddleCenter"; $digit.ForeColor = "White"
       $digit.Font = New-Object System.Drawing.Font("Segoe UI", 110)
-      $banner.Controls.Add($digit); $banner.Show()
+      $banner.Controls.Add($digit)
+      # "<key> next scene     Ctrl+Alt+F10 stop" under the digit, so the keys are in view when recording starts.
+      try {
+        $hint = New-Object System.Windows.Forms.Label
+        $hint.Dock = "Bottom"; $hint.Height = 70; $hint.TextAlign = "MiddleCenter"; $hint.ForeColor = "White"
+        $hint.Font = New-Object System.Drawing.Font("Microsoft JhengHei UI", 16)
+        $hint.Text = $MarkKey + " " + (Text 0x63DB,0x5834) + "      Ctrl+Alt+F10 " + (Text 0x7D50,0x675F)
+        $banner.Controls.Add($hint)
+      } catch { }
+      $banner.Show()
     } catch { $banner = $null }
   }
   for ($i = $Countdown; $i -gt 0; $i--) {
@@ -186,7 +201,7 @@ try {
 
   $log = New-Object System.IO.StreamWriter($logPath, $false, (New-Object System.Text.UTF8Encoding($false)))
   $log.AutoFlush = $true
-  $log.WriteLine("{`"type`":`"meta`",`"tool`":`"record-screen`",`"pid`":$PID,`"target`":`"$recorded`",`"region`":{`"x`":$left,`"y`":$top,`"width`":$width,`"height`":$height}}")
+  $log.WriteLine("{`"type`":`"meta`",`"tool`":`"record-screen`",`"pid`":$PID,`"target`":`"$recorded`",`"markKey`":`"$MarkKey`",`"region`":{`"x`":$left,`"y`":$top,`"width`":$width,`"height`":$height}}")
   Report "state=recording"
   try { [Console]::Beep(1000, 200) } catch { }
 
@@ -204,8 +219,8 @@ try {
       }
       $wasDown = $down
       $hot = (Test-Key $VK_CONTROL) -and (Test-Key $VK_MENU)
-      $mark = $hot -and (Test-Key $VK_F9)
-      if ($mark -and -not $wasMark) { $log.WriteLine("{`"type`":`"mark`",`"t`":$(Now)}"); $marks++; try { [Console]::Beep(880, 80) } catch { } }
+      $mark = Test-Key $VK_MARK
+      if ($mark -and -not $wasMark) { $log.WriteLine("{`"type`":`"mark`",`"t`":$(Now)}"); $marks++; try { [Console]::Beep(880, 120) } catch { } }
       $wasMark = $mark
       if ($hot -and (Test-Key $VK_F10)) { $stopAt = Now; break }
       Start-Sleep -Milliseconds 15

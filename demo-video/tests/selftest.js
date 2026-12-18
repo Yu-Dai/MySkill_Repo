@@ -92,7 +92,7 @@ const jsonl = (file, rows) => fs.writeFileSync(file, rows.map((row) => JSON.stri
     const stale = run('render', draft, '--confirmed', `--out=${path.join(out, 'final.mp4')}`);
     record('check 印出給使用者看的草稿表；沒有 --confirmed、或 check 之後改過，render 擋下', table && !unconfirmed.ok && unconfirmed.text.includes('--confirmed') && !stale.ok && stale.text.includes('改過'), table ? unconfirmed.text + stale.text : passed.text);
     // 審片頁：另外啟動、讀得到草稿、在頁面上匯出、--result 回報
-    filled.motion = 'swipe';
+    filled.motion = 'fade';
     fs.writeFileSync(draft, JSON.stringify(filled, null, 2) + '\n');
     run('check', draft);
     const opened = run('review', draft, '--no-open', `--out=${path.join(out, 'reviewed.mp4')}`);

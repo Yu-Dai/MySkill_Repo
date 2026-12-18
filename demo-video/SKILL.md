@@ -97,7 +97,7 @@ node scripts/demo.js check draft.json
 node scripts/demo.js review draft.json
 ```
 
-它會在使用者的瀏覽器開一個頁面：左邊即時預覽影片，右邊可以直接改字幕、開關段落，上面可以換風格、排版、動態（轉場）和推近強弱，按「匯出影片」就輸出。這個指令確認頁面開好就返回，不會等使用者。
+它會在使用者的瀏覽器開一個頁面：左邊即時預覽影片，右邊可以直接改字幕、開關段落，上面可以換風格、排版、轉場和推近強弱，按「匯出影片」就輸出。這個指令確認頁面開好就返回，不會等使用者。
 
 把它印出的【】內容轉告使用者，加上你自己看圖時發現的出入（例如使用者說的重點在畫面裡沒看到），然後**停下來，等使用者回覆**。
 
@@ -167,4 +167,4 @@ node scripts/demo.js review draft.json --result
 | `post`、`frames`、`check`、`render`、總覽圖 | 已在 Linux 用合成的錄影與滑鼠紀錄實測（含隨附 ffmpeg 同版本的 Linux 建置） |
 | `record`（`scripts/record-screen.ps1`、`scripts/record.cmd`） | 雙擊 `record.cmd` 錄影已有人在 Windows 上用過；**單鍵換場、倒數畫面的按鍵提示、`record --go` 的啟動方式是之後改的，只檢查過語法，尚未在 Windows 上實測** |
 | 在 Windows 上執行整個流程（隨附的 ffmpeg.exe、系統 Edge） | **尚未實測** |
-| 審片頁（`review`）與三套動態（掃光、滑動、彈跳） | 已在 Linux 的 Chromium 實際操作並匯出；**在 Windows 上另開視窗啟動、自動叫出瀏覽器尚未實測** |
+| 審片頁（`review`）與轉場（淡入淡出、推移、縮放、擦除、章節卡） | 已在 Linux 的 Chromium 實際操作並匯出；**在 Windows 上另開視窗啟動、自動叫出瀏覽器尚未實測** |

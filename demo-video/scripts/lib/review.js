@@ -85,7 +85,7 @@ async function launch(file, flags) {
 }
 function announce(file, board) {
   const notes = Array.isArray(board._notes) ? board._notes.filter(Boolean) : [];
-  console.log(`\n請把下面【】的內容轉告使用者，然後停下來等使用者回覆：\n\n【審片頁】已經在你的瀏覽器開了一個審片頁（沒有跳出來的話，把這個網址貼到 Edge 或 Chrome：${(readState(file) || {}).url || ''}）。\n  - 左邊是影片的即時預覽，右邊每一段的字幕可以直接改，改了左邊馬上跟著變。\n  - 上面可以換風格、排版、動態（轉場）和推近的強弱；不要的段落可以取消「放進影片」。\n  - 滿意了就按右上角「匯出影片」，影片會直接輸出。\n  - 想大改就在右下角寫一句話，按「請 AI 修改」交給我。\n  - 弄好之後回來跟我說一聲。${notes.length ? `\n\n【要讓你知道的事】\n${notes.map((note) => '  - ' + note).join('\n')}` : ''}`);
+  console.log(`\n請把下面【】的內容轉告使用者，然後停下來等使用者回覆：\n\n【審片頁】已經在你的瀏覽器開了一個審片頁（沒有跳出來的話，把這個網址貼到 Edge 或 Chrome：${(readState(file) || {}).url || ''}）。\n  - 左邊是影片的即時預覽，右邊每一段的字幕可以直接改，改了左邊馬上跟著變。\n  - 上面可以換風格、排版、轉場和推近的強弱；不要的段落可以取消「放進影片」。\n  - 滿意了就按右上角「匯出影片」，影片會直接輸出。\n  - 想大改就在右下角寫一句話，按「請 AI 修改」交給我。\n  - 弄好之後回來跟我說一聲。${notes.length ? `\n\n【要讓你知道的事】\n${notes.map((note) => '  - ' + note).join('\n')}` : ''}`);
   console.log(`\n使用者回覆之後，執行 node scripts/demo.js review ${path.basename(file)} --result 看他在審片頁做了什麼。`);
 }
 

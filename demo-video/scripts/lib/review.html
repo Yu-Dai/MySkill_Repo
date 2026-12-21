@@ -19,6 +19,7 @@ header h1 small{color:var(--dim);font-weight:400;margin-left:8px}
 .sw{width:54px;height:34px;border-radius:9px;border:2px solid transparent;padding:0;position:relative;overflow:hidden}
 .sw.on{border-color:#fff;box-shadow:0 0 0 2px var(--pri)}
 .sw input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+.sw.brand{width:auto;padding:0 12px;color:#fff;font-size:13px;font-weight:600;white-space:nowrap;text-shadow:0 1px 3px #000a}
 .seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .seg button{border:0;border-radius:0;background:transparent;padding:7px 12px;color:var(--dim)}
 .seg button.on{background:var(--panel2);color:var(--ink);font-weight:600}
@@ -97,10 +98,10 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;min-height:0}
   <div id="notes"></div>
   <div id="view"><div id="fit"><iframe id="stage" src="about:blank"></iframe></div></div>
   <div id="tl"><canvas id="film"></canvas><div id="segs"></div><div id="head"></div></div>
-  <div id="tools"><button id="play">▶ 從頭播放</button><button id="stop">■ 停止</button><span class="gap"></span>
+  <div id="tools"><button id="play">⏮ 從頭播放</button><button id="pause" title="也可以按空白鍵">▶ 從紅線播放</button><button id="stop">■ 停止</button><span class="gap"></span>
    <button id="split" title="在紅線的位置把這一段切成兩段">✂ 在紅線切開</button><button id="merge" title="和前一段合成一段">⇤ 併入前一段</button><button id="toggle">✕ 不要這段</button><span class="gap"></span>
    <span class="hint">這一段的速度</span><div class="seg" id="speed"><button data-v="1">正常</button><button data-v="2">2 倍</button><button data-v="4">4 倍</button></div>
-   <span class="hint" id="tip">點時間軸選段落，拖白色把手調整邊界。</span></div>
+   <span class="hint" id="tip">點時間軸會從那裡開始播；按暫停（空白鍵）後再點，可以把紅線停在想切的位置。</span></div>
  </section>
  <aside id="right">
   <div id="cards"></div>
@@ -199,20 +200,25 @@ function fit() { const box = $('#view').getBoundingClientRect(); const k = Math.
 addEventListener('resize', fit);
 
 // ---------- 播放：和輸出時同一套步驟，只是在這裡即時演 ----------
-let run = 0, current = -1;
+let run = 0, current = -1, active = false, held = false; // active：正在播；held：使用者按了暫停
 const toStage = (x, y) => [win.left + x * win.k, win.top + y * win.k];
-function stopAll() { run++; if (video) video.pause(); }
+function stopAll() { run++; active = false; if (video) video.pause(); drawPause(); }
+function drawPause() { const b = $('#pause'); if (b) b.textContent = held ? '▶ 繼續' : active ? '⏸ 暫停' : '▶ 從紅線播放'; }
 async function resetStage() { S.title(false); S.curHide(); S.zoom(1, 0, 0); stageDoc.querySelector('#cap').classList.remove('on'); }
 function mark(i) { current = i; document.querySelectorAll('.card').forEach((c) => c.classList.toggle('on', Number(c.dataset.i) === i)); document.querySelectorAll('.sg').forEach((c) => c.classList.toggle('on', Number(c.dataset.i) === i)); drawTools(); }
 const numberOf = (i) => String(all.slice(0, i + 1).filter((a) => a.on).length).padStart(2, '0');
 
-async function play(only, from) {
-  stopAll(); const my = run; const alive = () => my === run;
-  const sleep = async (ms) => { await sleepRaw(ms); if (!alive()) throw 0; };
+async function play(only, from, startAt) {
+  stopAll(); const my = run; const alive = () => my === run; held = false; active = true; drawPause();
+  // 暫停的時候時間不往前走
+  const sleep = async (ms) => { let left = ms; while (left > 0) { await sleepRaw(Math.min(40, left)); if (!alive()) throw 0; if (!held) left -= 40; } };
   const vplay = async (from, to, rate) => {
     if (from != null && Math.abs(video.currentTime - from) > 0.05) { video.currentTime = from; await new Promise((r) => { video.onseeked = r; setTimeout(r, 1500); }); }
     const end = to == null ? video.duration : Math.min(to, video.duration); video.playbackRate = rate || 1; await video.play().catch(() => {});
-    while (alive() && video.currentTime < end - 0.02 && !video.ended) await sleepRaw(15);
+    while (alive() && video.currentTime < end - 0.02 && !video.ended) {
+      if (held && !video.paused) video.pause(); else if (!held && video.paused) await video.play().catch(() => {});
+      await sleepRaw(15);
+    }
     video.pause(); if (!alive()) throw 0;
   };
   try {
@@ -223,7 +229,9 @@ async function play(only, from) {
       const { scene, i } = list[n]; mark(i);
       S.show(sourceId, true); S.cap(numberOf(i), scene.caption || '（還沒有字幕）', scene.sub || '');
       await sleep(n === 0 ? 600 : 350);
+      let skip = n === 0 && startAt != null; // 從紅線開始：這一段在紅線之前的步驟不演
       for (const step of scene.steps || []) {
+        if (skip) { if (step.do !== 'play' || (step.to != null && step.to <= startAt + 0.05)) continue; skip = false; await vplay(Math.max(step.from == null ? 0 : step.from, startAt), step.to, step.rate); continue; }
         if (step.do === 'play') await vplay(step.from, step.to, step.rate);
         else if (step.do === 'zoom') { const [x, y] = toStage(step.at[0], step.at[1]); S.zoom(step.scale || 1.35, x, y); await sleep(800 + (step.hold == null ? 1.2 : step.hold) * 1000); }
         else if (step.do === 'unzoom') { S.zoom(1, 0, 0); await sleep(800); }
@@ -235,6 +243,7 @@ async function play(only, from) {
     }
     if (only == null) { S.show(sourceId, false); await S.cap(); mark(-3); if (board.title) { S.title(true, board.title, board.outro || board.tagline || ''); await sleep(1900); } }
   } catch (stopped) { /* 被新的播放或停止打斷 */ }
+  if (alive()) { active = false; drawPause(); }
 }
 /** 不播放，只把畫面停在那一段的結尾，讓使用者對著畫面改字。 */
 async function still(i) {
@@ -308,11 +317,23 @@ async function seek(t) {
   S.show(sourceId, true); video.currentTime = Math.min(Math.max(0, t), DUR - 0.05);
   if (all[i].on && all[i].scene.caption) S.cap(numberOf(i), all[i].scene.caption, all[i].scene.sub || '');
 }
+/** 從錄影的某一秒開始往下播；那一秒落在不放進影片的段落時，從下一個有放進影片的段落開始。 */
+function playAt(t) {
+  let i = segAt(t);
+  if (all[i].on) return play(null, i, Math.min(t, all[i].scene._range[1] - 0.2));
+  while (i < all.length && !all[i].on) i++;
+  return i < all.length ? play(null, i) : seek(t);
+}
+function togglePause() {
+  if (held) { held = false; if (!active) playAt(video.currentTime); else drawPause(); return; }
+  if (active) { held = true; video.pause(); drawPause(); tip('暫停了。點時間軸可以移動紅線，按「繼續」從紅線接著播。'); return; }
+  playAt(video.currentTime);
+}
 const timeOf = (e) => { const box = $('#tl').getBoundingClientRect(); return Math.min(DUR, Math.max(0, (e.clientX - box.left) / box.width * DUR)); };
 let dragging = null;
 $('#tl').addEventListener('pointerdown', (e) => {
   const handle = e.target.closest('.hd');
-  if (!handle) { seek(timeOf(e)); return; }
+  if (!handle) { const t = timeOf(e); if (held) seek(t); else playAt(t); return; } // 暫停中只移動紅線，其他時候從那裡接著播
   stopAll(); dragging = Number(handle.dataset.h); handle.classList.add('drag'); handle.setPointerCapture(e.pointerId);
 });
 $('#tl').addEventListener('pointermove', (e) => {
@@ -330,7 +351,7 @@ $('#tl').addEventListener('pointerup', endDrag); $('#tl').addEventListener('poin
 $('#split').onclick = () => {
   const a = all[current]; if (!a) return;
   const t = round(video.currentTime), [from, to] = a.scene._range;
-  if (t - from < 0.5 || to - t < 0.5) return tip('紅線離這一段的頭或尾太近（至少要隔半秒）。先在時間軸上點一下想切的位置。', true);
+  if (t - from < 0.5 || to - t < 0.5) return tip('紅線離這一段的頭或尾太近（至少要隔半秒）。先按暫停，再在時間軸上點一下想切的位置。', true);
   stopAll();
   const second = { scene: { ...a.scene, _range: [t, to], caption: '', sub: '', seen: undefined, _point: undefined, _frames: undefined }, on: a.on };
   a.scene._range = [from, t]; regen(a); regen(second);
@@ -365,15 +386,19 @@ async function filmstrip() {
   }
 }
 $('#play').onclick = () => play(null);
-$('#stop').onclick = () => { stopAll(); };
+$('#stop').onclick = () => { held = false; stopAll(); };
+$('#pause').onclick = togglePause;
+document.addEventListener('keydown', (e) => { if (e.code !== 'Space' || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(e.target.tagName)) return; e.preventDefault(); togglePause(); });
 
 // ---------- 風格、排版、推近 ----------
 function drawThemes() {
   $('#themes').innerHTML = THEMES.map((t) => `<button class="sw ${themeId === t.id ? 'on' : ''}" data-t="${t.id}" title="${t.name}" style="background:${t.chip}"></button>`).join('') +
-    `<button class="sw ${themeId === 'brand' ? 'on' : ''}" data-t="brand" title="自訂品牌色" style="background:linear-gradient(135deg,#05070d,${brandColor})"><input type="color" value="${brandColor}"></button>`;
+    `<button class="sw brand ${themeId === 'brand' ? 'on' : ''}" data-t="brand" title="點一下挑你的品牌色" style="background:linear-gradient(135deg,#05070d,${brandColor})">＋ 自訂品牌色<input type="color" value="${brandColor}"></button>`;
 }
-$('#themes').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; themeId = b.dataset.t; drawThemes(); applyTheme(); changed(); });
-$('#themes').addEventListener('input', (e) => { if (e.target.type !== 'color') return; brandColor = e.target.value; themeId = 'brand'; e.target.parentElement.style.background = `linear-gradient(135deg,#05070d,${brandColor})`; applyTheme(); changed(); });
+const pickTheme = (id) => { themeId = id; document.querySelectorAll('#themes .sw').forEach((b) => b.classList.toggle('on', b.dataset.t === id)); applyTheme(); changed(); };
+$('#themes').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) pickTheme(b.dataset.t); });
+const pickBrand = (e) => { if (e.target.type !== 'color') return; brandColor = e.target.value; e.target.parentElement.style.background = `linear-gradient(135deg,#05070d,${brandColor})`; pickTheme('brand'); };
+$('#themes').addEventListener('input', pickBrand); $('#themes').addEventListener('change', pickBrand);
 function drawSeg() {
   document.querySelectorAll('#motion button').forEach((b) => b.classList.toggle('on', b.dataset.v === (({ swipe: 'fade', wipe: 'fade', slide: 'push', pop: 'zoom' })[board.motion] || board.motion || 'calm')));
   document.querySelectorAll('#layout button').forEach((b) => b.classList.toggle('on', b.dataset.v === (board.layout || 'split')));

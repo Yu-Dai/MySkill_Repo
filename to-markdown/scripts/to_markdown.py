@@ -149,6 +149,8 @@ def main():
                         help="只檢查環境與設定，回報哪些格式與模式可用")
     parser.add_argument("--no-slide-images", action="store_true",
                         help="pptx 不產生投影片截圖")
+    parser.add_argument("--parallel", type=int,
+                        help="精準方式同時請模型看幾張圖（1 到 5）。沒給時用設定檔的 vision.parallel，預設 1")
     parser.add_argument("--config", help="設定檔路徑（預設為技能資料夾內的 config.json）")
     args = parser.parse_args()
     mode = "fast" if args.mode == "flash" else args.mode
@@ -205,7 +207,9 @@ def main():
         if mode == "precise":
             try:
                 result.markdown, ai_stats = vision.annotate(
-                    result.markdown, args.out, config, result.warnings)
+                    result.markdown, args.out, config, result.warnings, workers=args.parallel,
+                    on_progress=lambda done, total, name=name: print(
+                        "  [看圖] %s：%d/%d" % (name, done, total), file=sys.stderr, flush=True))
                 result.stats.update(ai_stats)
             except Exception as error:  # 看圖失敗時仍保留腳本抽取的結果
                 result.warnings.append("精準模式處理失敗，輸出只含腳本抽取的內容：%s" % error)

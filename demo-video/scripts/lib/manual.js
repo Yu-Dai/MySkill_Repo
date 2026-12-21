@@ -268,8 +268,9 @@ function candidateCuts({ clicks, marks, motion, step, duration }, max = 9) {
   const found = marks.map((t) => ({ t, weight: 1000 }));
   for (let i = 1; i < clicks.length; i++) { const gap = clicks[i].t - clicks[i - 1].t; if (gap >= 2) found.push({ t: clicks[i].t - 1, weight: gap }); }
   if (clicks.length > 0 && clicks[0].t >= 3) found.push({ t: clicks[0].t - 1, weight: clicks[0].t });
-  const STILL = 0.35; let quiet = 0;
+  const STILL = 0.35, SWITCH = 8; let quiet = 0; // SWITCH：整個畫面幾乎都換掉，通常是切到別的視窗或換頁
   for (let i = 1; i < (motion || []).length; i++) {
+    if (motion[i] >= SWITCH) found.push({ t: i * step - step / 2, weight: 500 });
     if (motion[i] < STILL) { quiet += step; continue; }
     if (quiet >= 2) found.push({ t: i * step - step - 0.3, weight: quiet });
     quiet = 0;

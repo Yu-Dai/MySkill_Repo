@@ -12,6 +12,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const core = require('./core');
+const { footageSteps, rangeOf, timeLabel, round } = require('./steps');
 const { Blocked } = core;
 
 const TODO_CAPTION = 'TODO';
@@ -83,11 +84,11 @@ function briefing(plan) {
     '【你的操作會變成影片裡的什麼】',
     `  - 錄的範圍：${where}，其他地方不會入鏡。`,
     '  - 點一下滑鼠：鏡頭會推近到你點的位置。',
-    `  - 按 ${plan.markKey}：切到下一段，配下一句字幕（會嗶一聲表示有收到）。`,
+    `  - 按 ${plan.markKey}：切到下一段，配下一句字幕（會嗶一聲表示有收到）。忘了按也沒關係：錄完我會看畫面幫你分段，之後還能在審片頁的時間軸上調整。`,
     '  - 每個重點做完停 1 到 2 秒：字幕才有時間被看完。',
     '  - 中間沒有操作的長空檔：會自動快轉，不用趕。',
     `  - 按 ${STOP_KEY}：結束錄影。`,
-    '  - 做錯了：不用停，把那一段重做一次，錄完告訴我哪一段不要；或結束後說要重錄。',
+    '  - 做錯了、中途要等：不用停，重做一次或等它跑完就好。多出來的部分錄完可以剪掉，等待的部分可以加速。',
     '',
     `【換場鍵】預設是 ${plan.markKey}。這個鍵也會送到你正在示範的軟體；如果那個軟體本來就會對 ${plan.markKey} 有反應（例如 Excel、Outlook、程式開發工具），跟我說，可以換成別的鍵。`,
   ].join('\n');
@@ -217,8 +218,11 @@ function readEvents(file) {
   return { meta, end: end ? end.t : null, clicks: rows.filter((row) => row.type === 'down'), marks: rows.filter((row) => row.type === 'mark').map((row) => row.t) };
 }
 
-/** 問瀏覽器這支影片多長、多大。 */
-async function videoInfo(file) {
+/**
+ * 問瀏覽器這支影片多長、多大。withMotion 時順便量畫面變化：
+ * 每隔 step 秒取一格縮小成灰階，motion[i] 是第 i 格和前一格平均差多少（0–255）。用來找「停了一陣子又開始動」的時間點。
+ */
+async function videoInfo(file, withMotion = false) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-video-'));
   const playable = core.playableVideo(file, tmp);
   const server = await core.startServer({}, path.dirname(file));
@@ -230,40 +234,49 @@ async function videoInfo(file) {
       const video = document.createElement('video');
       video.onloadedmetadata = () => resolve({ duration: video.duration, width: video.videoWidth, height: video.videoHeight });
       video.onerror = () => resolve(null);
-      video.src = src;
+      video.src = src; window.__src = src;
     }), server.register(playable.file));
     if (!info || !isFinite(info.duration)) throw new Blocked(`讀不了影片 ${file}。`, '這個瀏覽器不支援這個檔案的格式。', '確認檔案是完整的影片（錄影有正常結束），而且是 mp4 或 webm。', '不要跳過這支影片。');
+    if (withMotion) {
+      info.step = Math.max(0.5, info.duration / 240);
+      info.motion = await page.evaluate(async (step) => {
+        const video = document.querySelector('video') || document.body.appendChild(Object.assign(document.createElement('video'), { muted: true, src: window.__src }));
+        if (video.readyState < 2) await new Promise((resolve) => { video.onloadeddata = resolve; setTimeout(resolve, 5000); });
+        const canvas = document.createElement('canvas'); canvas.width = 96; canvas.height = 54;
+        const g = canvas.getContext('2d', { willReadFrequently: true });
+        const out = []; let before = null;
+        for (let t = 0; t < video.duration; t += step) {
+          video.currentTime = t; await new Promise((resolve) => { video.onseeked = resolve; setTimeout(resolve, 1500); });
+          g.drawImage(video, 0, 0, 96, 54);
+          const px = g.getImageData(0, 0, 96, 54).data; const gray = new Uint8Array(96 * 54);
+          for (let i = 0; i < gray.length; i++) gray[i] = (px[i * 4] * 3 + px[i * 4 + 1] * 6 + px[i * 4 + 2]) / 10;
+          let sum = 0; if (before) for (let i = 0; i < gray.length; i++) sum += Math.abs(gray[i] - before[i]);
+          out.push(before ? Math.round(sum / gray.length * 100) / 100 : 0); before = gray;
+        }
+        return out;
+      }, info.step);
+    }
     return info;
   } finally { await browser.close(); await server.close(); }
 }
 
 /**
- * 依點擊排出一個場景的步驟：點擊之前先推近到那個位置，沒有操作的長空檔用快轉帶過。
- * clicks 的座標已經換算成影片像素。
+ * 可能是「換了一件事」的時間點：使用者按的換場鍵、兩次點擊之間的停頓、畫面靜止一陣子之後又開始變化。
+ * 彼此至少隔 2 秒，最多 max 個，優先留停頓最久的。
  */
-function footageSteps(start, end, clicks) {
-  const LEAD = 1.0, IDLE = 2.5, NEAR = 260;
-  const steps = [];
-  let cursor = start, focus = null;
-  const play = (to, rate) => { if (to - cursor > 0.05) steps.push({ do: 'play', from: round(cursor), to: round(to), ...(rate > 1 ? { rate } : {}) }); cursor = Math.max(cursor, to); };
-  const fast = (to) => { const gap = to - cursor; play(to, gap > IDLE ? Math.min(8, Math.max(2, Math.round(gap / 1.2))) : 1); };
-  for (const click of clicks) {
-    fast(click.t - LEAD);
-    if (!focus || Math.hypot(click.x - focus.x, click.y - focus.y) > NEAR) { steps.push({ do: 'zoom', at: [Math.round(click.x), Math.round(click.y)], scale: 1.5, hold: 0 }); focus = click; }
-    play(click.t, 1);
-    steps.push({ do: 'tap', at: [Math.round(click.x), Math.round(click.y)], move: false });
+function candidateCuts({ clicks, marks, motion, step, duration }, max = 9) {
+  const found = marks.map((t) => ({ t, weight: 1000 }));
+  for (let i = 1; i < clicks.length; i++) { const gap = clicks[i].t - clicks[i - 1].t; if (gap >= 2) found.push({ t: clicks[i].t - 1, weight: gap }); }
+  if (clicks.length > 0 && clicks[0].t >= 3) found.push({ t: clicks[0].t - 1, weight: clicks[0].t });
+  const STILL = 0.35; let quiet = 0;
+  for (let i = 1; i < (motion || []).length; i++) {
+    if (motion[i] < STILL) { quiet += step; continue; }
+    if (quiet >= 2) found.push({ t: i * step - step - 0.3, weight: quiet });
+    quiet = 0;
   }
-  if (clicks.length > 0 && end - cursor > 1.5) { play(cursor + 1.5, 1); if (end - cursor > 0.3) steps.push({ do: 'unzoom' }); }
-  fast(end);
-  return steps;
-}
-const round = (n) => Math.round(n * 100) / 100;
-
-/** 沒有換場標記時的分段點：兩次點擊隔 2.5 秒以上就算換了一件事，切在下一次點擊前 1 秒；最多切 5 刀，取停頓最久的。 */
-function pauseCuts(clicks, duration) {
-  const gaps = [];
-  for (let i = 1; i < clicks.length; i++) if (clicks[i].t - clicks[i - 1].t >= 2.5) gaps.push({ gap: clicks[i].t - clicks[i - 1].t, t: round(clicks[i].t - 1) });
-  return gaps.sort((a, b) => b.gap - a.gap).slice(0, 5).map((g) => g.t).filter((t) => t > 2 && t < duration - 2).sort((a, b) => a - b);
+  const picked = [];
+  for (const c of found.filter((c) => c.t > 1.5 && c.t < duration - 1.5).sort((a, b) => b.weight - a.weight)) if (picked.length < max && picked.every((p) => Math.abs(p.t - c.t) >= 2)) picked.push(c);
+  return picked.map((c) => round(c.t)).sort((a, b) => a - b);
 }
 
 async function post({ flags }) {
@@ -271,7 +284,7 @@ async function post({ flags }) {
   const out = path.resolve(need(flags, 'out', 'draft.json'));
   if (!fs.existsSync(video)) throw new Blocked(`找不到影片 ${video}。`, '後製要有錄影檔。', `確認路徑。如果剛才執行過 record 而且它說錄影已經開始，卻沒有這個檔案，表示錄影程式被關掉了：${MANUAL_START}`, '不要用別的影片代替。');
   if (fs.existsSync(eventsPathOf(video)) && !(flags.events && flags.events !== true)) readEvents(eventsPathOf(video)); // 還在錄就先擋下，不去讀寫到一半的影片
-  const info = await videoInfo(video);
+  const info = await videoInfo(video, true);
   let clicks = [], marks = [];
   const events = flags.events && flags.events !== true ? path.resolve(flags.events) : (fs.existsSync(eventsPathOf(video)) ? eventsPathOf(video) : null);
   if (events) {
@@ -283,37 +296,120 @@ async function post({ flags }) {
     clicks = log.clicks.map((c) => ({ t: c.t + offset, x: (c.x - region.x) * sx, y: (c.y - region.y) * sy })).filter((c) => c.t >= 0 && c.t <= info.duration && c.x >= 0 && c.y >= 0 && c.x <= info.width && c.y <= info.height);
     marks = log.marks.map((t) => t + offset).filter((t) => t > 0.5 && t < info.duration - 0.5);
   }
-  // 使用者沒按換場時，用點擊之間的停頓分段，免得整支影片只有一句字幕
-  const auto = marks.length === 0 ? pauseCuts(clicks, info.duration) : [];
-  const bounds = [0, ...marks, ...auto, info.duration];
   const dir = path.dirname(out);
   const shots = out.replace(/\.[^.\\/]+$/, '') + '-frames';
-  const scenes = [], sheets = [];
   const plan = readPlan(video);
   const points = plan && !(plan.points.length === 1 && plan.points[0] === '自由操作') ? plan.points : null;
-  const matched = points && points.length === bounds.length - 1; // 段數對得上時，每一段標上使用者說的重點
+  // 使用者按的換場鍵剛好把錄影分成他列的那幾個重點時，直接照他的分；
+  // 其他情況（忘了按、少按多按、沒列重點）先切成小段，由你看圖決定哪幾段是同一個重點、哪幾段不要，再用 arrange 整理
+  const matched = marks.length > 0 && (!points || points.length === marks.length + 1);
+  const bounds = [0, ...(matched ? marks : candidateCuts({ clicks, marks, motion: info.motion, step: info.step, duration: info.duration })), info.duration];
+  const scenes = [], sheets = [];
   for (let i = 0; i + 1 < bounds.length; i++) {
     const [start, end] = [bounds[i], bounds[i + 1]];
     const inScene = clicks.filter((c) => c.t >= start && c.t < end);
     const file = path.join(shots, `scene-${String(i + 1).padStart(2, '0')}.png`);
-    sheets.push({ file, columns: 1, width: 1280, cells: sceneTimes(start, end, inScene).map((t) => ({ t, label: `場景 ${i + 1}｜影片第 ${t.toFixed(1)} 秒` })) });
-    // 欄位的順序就是填寫的順序：先看圖、寫下看到什麼，再寫字幕
-    scenes.push({ source: 'footage', _frames: path.relative(dir, file).split(path.sep).join('/'), _time: `${start.toFixed(1)}–${end.toFixed(1)} 秒`, ...(matched ? { _point: points[i] } : {}), seen: TODO_SEEN, caption: TODO_CAPTION, sub: '', hold: 0.2, steps: footageSteps(start, end, inScene) });
+    sheets.push({ file, columns: 1, width: 1280, cells: sceneTimes(start, end, inScene).map((t) => ({ t, label: `${matched ? '場景' : '小段'} ${i + 1}｜影片第 ${t.toFixed(1)} 秒` })) });
+    // 欄位的順序就是填寫的順序：先看圖、寫下看到什麼，再決定它屬於哪個重點（或寫字幕）
+    const base = { source: 'footage', _frames: path.relative(dir, file).split(path.sep).join('/'), _time: timeLabel([start, end]), _range: [round(start), round(end)] };
+    scenes.push(matched
+      ? { ...base, ...(points ? { _point: points[i] } : {}), seen: TODO_SEEN, caption: TODO_CAPTION, sub: '', hold: 0.2, steps: footageSteps(start, end, clicks) }
+      : { ...base, seen: TODO_SEEN, part: 'TODO', hold: 0.2, steps: footageSteps(start, end, clicks) });
   }
   await stills(video, sheets);
   // 要在交付草稿時告訴使用者的事，check 會跟草稿表一起印出來
   const notes = [];
-  if (auto.length > 0) notes.push(`錄影時沒有按換場鍵，這 ${scenes.length} 段是程式照操作之間的停頓自動分的。`);
-  if (points && !matched) notes.push(`你列了 ${points.length} 個重點（${points.join('、')}），錄到的是 ${scenes.length} 段，數量對不上：可能少按或多按了換場鍵，或有重點沒錄到。`);
-  const board = { title: 'TODO', tagline: 'TODO', outro: '', ...(points ? { _points: points } : {}), _notes: notes, maxSeconds: Number(flags.max) || 60, layout: 'wide', sources: { footage: { video: path.relative(dir, video) || path.basename(video) } }, scenes };
+  const board = { title: 'TODO', tagline: 'TODO', outro: '', ...(points ? { _points: points } : {}), _notes: notes, _duration: round(info.duration), _clicks: clicks.map((c) => ({ t: round(c.t), x: Math.round(c.x), y: Math.round(c.y) })), maxSeconds: Number(flags.max) || 60, layout: 'wide', sources: { footage: { video: path.relative(dir, video) || path.basename(video) } }, scenes };
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(out, JSON.stringify(board, null, 2) + '\n');
+  const name = path.basename(out);
   console.log(`影片 ${info.width}x${info.height}，${info.duration.toFixed(1)} 秒；點擊 ${clicks.length} 次，換場標記 ${marks.length} 個。`);
-  console.log(`已寫出分鏡表草稿：${out}（${scenes.length} 個場景）`);
-  console.log(`每個場景的畫面：\n${sheets.map((sheet, i) => `  場景 ${i + 1}：${sheet.file}`).join('\n')}`);
-  console.log(`下一步，一個場景一個場景做：\n  1. 打開那個場景的圖（每張有 ${sheets[0].cells.length} 格，由上到下是時間順序）。\n  2. 在草稿那個場景的 seen 寫下圖裡實際看到的事：是什麼軟體、使用者做了什麼、畫面出現什麼。要引用圖上看得到的文字。\n  3. 根據 seen 寫 caption 和 sub。${matched ? '場景裡的 _point 是使用者說這一段想講的重點：字幕要講它，但只能寫圖裡看得到的；圖裡看不到那個重點就照實寫，並記下來告訴使用者。' : ''}\n  全部場景做完，再填最上面的 title、tagline，然後執行 node scripts/demo.js check ${path.basename(out)}`);
-  for (const note of notes) console.log(`注意：${note}每一段照圖裡實際看到的寫；check 會把這件事跟草稿表一起印出來，要轉告使用者。`);
+  if (matched) {
+    console.log(`已寫出分鏡表草稿：${out}（${scenes.length} 個場景）`);
+    console.log(`每個場景的畫面：\n${sheets.map((sheet, i) => `  場景 ${i + 1}：${sheet.file}`).join('\n')}`);
+    console.log(`下一步，一個場景一個場景做：\n  1. 打開那個場景的圖（由上到下是時間順序）。\n  2. 在草稿那個場景的 seen 寫下圖裡實際看到的事：是什麼軟體、使用者做了什麼、畫面出現什麼。要引用圖上看得到的文字。\n  3. 根據 seen 寫 caption 和 sub。${points ? '場景裡的 _point 是使用者說這一段想講的重點：字幕要講它，但只能寫圖裡看得到的；圖裡看不到那個重點就照實寫，並記下來告訴使用者。' : ''}\n  全部場景做完，再填最上面的 title、tagline，然後執行 node scripts/demo.js check ${name}`);
+  } else {
+    const list = points ? points.map((point, i) => `      ${i + 1} = ${point}`).join('\n') : '';
+    console.log(`${marks.length === 0 ? '錄影裡沒有換場標記' : `換場標記分出 ${marks.length + 1} 段，和使用者列的 ${points.length} 個重點對不上`}，所以先照操作的停頓切成 ${scenes.length} 個小段，寫在 ${out}。接下來由你決定每個小段屬於哪個重點。`);
+    console.log(`每個小段的畫面：\n${sheets.map((sheet, i) => `  小段 ${i + 1}（${scenes[i]._time}）：${sheet.file}`).join('\n')}`);
+    console.log(`下一步，一個小段一個小段做：\n  1. 打開那個小段的圖（由上到下是時間順序）。\n  2. 在草稿那個小段的 seen 寫下圖裡實際看到的事：是什麼軟體、使用者做了什麼、畫面出現什麼。要引用圖上看得到的文字。\n  3. 填 part（一個數字）：${points ? `這個小段在做使用者列的第幾個重點。\n${list}\n      0 = 和這些重點都無關：開場的準備、等待、做錯重來、找東西。填 0 的小段會被剪掉。` : '連續在做同一件事的小段填同一個數字，從 1 開始編；準備、等待、做錯重來這種不該放進影片的小段填 0（會被剪掉）。'}\n     一個重點做了好幾個小段時，這幾個小段都填同一個數字。只看 seen 決定，看不出來屬於哪個重點就填 0。\n  全部小段都填好之後，執行 node scripts/demo.js arrange ${name}（它會把同一個重點的小段併成一個場景）。這時候還不用寫字幕。`);
+  }
   if (clicks.length === 0) console.log('注意：沒有滑鼠紀錄，所以沒有自動推近。想強調某個位置時，照 references/storyboard.md 加 zoom。');
+}
+
+// ---------- arrange：整理段落 ----------
+
+/**
+ * 兩個用途：
+ *  1. post 切出的小段都填好 part 之後，把連續同一個 part 的小段併成一個場景，part 是 0 的移到 _off（不放進影片）。
+ *  2. 改過場景的 _range（對應錄影的哪一段）或 _speed（這一段加速幾倍）之後，重新排出每個場景的播放步驟。
+ */
+async function arrange({ positional }) {
+  const file = path.resolve(positional[0]);
+  if (!fs.existsSync(file)) throw new Blocked(`找不到分鏡表 ${file}`, 'arrange 要讀草稿。', '確認路徑。', '不要改用別的檔名猜。');
+  let board;
+  try { board = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (err) { throw new Blocked(`分鏡表不是合法的 JSON：${err.message}`, '格式錯一個字就讀不了。', '修正上面指出的位置（常見原因：少逗號、多逗號、字串裡有沒跳脫的引號）。', '不要重新產生草稿來蓋掉已經寫好的內容。'); }
+  const scenes = Array.isArray(board.scenes) ? board.scenes : [];
+  const clicks = board._clicks || [], duration = board._duration, points = board._points || null;
+  const options = (scene) => ({ speed: scene._speed, zoom: board._zoom });
+  const problems = [];
+  const grouping = scenes.some((scene) => 'part' in scene);
+
+  if (grouping) {
+    scenes.forEach((scene, i) => {
+      const where = `第 ${i + 1} 個小段`;
+      if (!String(scene.seen || '').trim() || /TODO/.test(scene.seen) || String(scene.seen).trim().length < 8) problems.push(`${where} 的 seen 還沒寫：先打開 ${scene._frames}，寫下圖裡實際看到的事`);
+      const part = Number(scene.part);
+      if (scene.part === 'TODO' || scene.part === '' || scene.part == null || !Number.isInteger(part) || part < 0) problems.push(`${where} 的 part 還沒填（要是 0 或正整數）`);
+      else if (points && part > points.length) problems.push(`${where} 的 part 是 ${part}，但使用者只列了 ${points.length} 個重點`);
+    });
+    if (problems.length === 0 && scenes.every((scene) => Number(scene.part) === 0)) problems.push('每個小段的 part 都是 0，等於整支影片都剪掉了：至少要有一個小段屬於某個重點');
+    if (problems.length > 0) throw new Blocked(`還有 ${problems.length} 個地方沒填好：\n  - ${problems.join('\n  - ')}`, '要知道每個小段在做什麼，才能併成場景。', '逐條補上之後重跑 arrange。', '不要為了通過而亂填 part；看不出來的填 0。');
+    const groups = [];
+    for (const scene of scenes) { const part = Number(scene.part); const last = groups[groups.length - 1]; if (last && last.part === part) last.items.push(scene); else groups.push({ part, items: [scene] }); }
+    const kept = [], off = [];
+    groups.forEach((group, index) => {
+      const range = [group.items[0]._range[0], group.items[group.items.length - 1]._range[1]];
+      const merged = { source: group.items[0].source, _frames: group.items[0]._frames, _time: timeLabel(range), _range: range, ...(points && group.part > 0 ? { _point: points[group.part - 1] } : {}), seen: group.items.map((item) => String(item.seen).trim()).join(' '), caption: group.part > 0 ? TODO_CAPTION : '', sub: '', hold: group.items[0].hold == null ? 0.2 : group.items[0].hold, steps: footageSteps(range[0], range[1], clicks, { zoom: board._zoom }) };
+      if (group.part > 0) kept.push(merged); else off.push({ index, scene: merged });
+    });
+    board.scenes = kept; if (off.length) board._off = off; else delete board._off;
+    const notes = [];
+    const cutSeconds = off.reduce((sum, item) => sum + item.scene._range[1] - item.scene._range[0], 0);
+    if (off.length) notes.push(`錄影裡有 ${off.length} 段（共約 ${cutSeconds.toFixed(0)} 秒）看起來和重點無關，先剪掉了：${off.map((item) => item.scene._time).join('、')}。想放回來可以在審片頁的時間軸上打開。`);
+    if (points) {
+      const missing = points.filter((point) => !kept.some((scene) => scene._point === point));
+      if (missing.length) notes.push(`你列的重點裡，這幾個在錄影中沒有看到：${missing.join('、')}。`);
+      const repeated = points.filter((point) => kept.filter((scene) => scene._point === point).length > 1);
+      if (repeated.length) notes.push(`這幾個重點在錄影裡分成不連續的好幾段，所以各出現不只一次：${repeated.join('、')}。`);
+    }
+    notes.push('分段是 AI 看畫面決定的，切點不準的話可以在審片頁的時間軸上調整。');
+    board._notes = notes;
+    fs.writeFileSync(file, JSON.stringify(board, null, 2) + '\n');
+    console.log(`已經把 ${scenes.length} 個小段整理成 ${kept.length} 個場景${off.length ? `，另外 ${off.length} 段不放進影片` : ''}：`);
+    kept.forEach((scene, i) => console.log(`  場景 ${i + 1}（${scene._time}）${scene._point ? `重點：${scene._point}` : ''}`));
+    for (const note of notes.slice(0, -1)) console.log(`注意：${note}`);
+    console.log(`下一步：替每個場景寫字幕（不用再看圖，根據場景的 seen${points ? ' 和 _point' : ''}）：\n  - caption：這個場景對觀眾的好處，14 個字以內\n  - sub：補一句怎麼做到，20 個字以內，可以留空。只寫 seen 裡有的事\n再填最上面的 title、tagline，然後執行 node scripts/demo.js check ${path.basename(file)}`);
+    return;
+  }
+
+  // 沒有 part：依每個場景的 _range、_speed 重新排步驟
+  let before = -1;
+  scenes.forEach((scene, i) => {
+    const where = `第 ${i + 1} 個場景`;
+    const range = rangeOf(scene);
+    if (!range || !(range[0] < range[1])) return problems.push(`${where} 的 _range 要是 [開始秒數, 結束秒數]，而且開始比結束小`);
+    if (range[0] < 0 || (duration && range[1] > duration + 0.05)) problems.push(`${where} 的 _range ${JSON.stringify(range)} 超出錄影長度（${duration} 秒）`);
+    if (range[0] < before - 0.01) problems.push(`${where} 的 _range 和前一個場景重疊或順序顛倒（前一個場景結束在 ${before} 秒）`);
+    if (scene._speed != null && !(Number(scene._speed) >= 1 && Number(scene._speed) <= 8)) problems.push(`${where} 的 _speed 要在 1 到 8 之間`);
+    before = range[1];
+  });
+  if (problems.length > 0) throw new Blocked(`分鏡表有 ${problems.length} 個問題：\n  - ${problems.join('\n  - ')}`, '每個場景要對應錄影裡一段不重疊的時間。', '逐條修正後重跑 arrange。', '不要刪掉場景來閃過問題。');
+  for (const scene of scenes) { const range = rangeOf(scene); scene._range = [round(range[0]), round(range[1])]; scene._time = timeLabel(range); scene.steps = footageSteps(range[0], range[1], clicks, options(scene)); }
+  fs.writeFileSync(file, JSON.stringify(board, null, 2) + '\n');
+  console.log(`已經照每個場景的 _range 和 _speed 重新排好步驟：`);
+  scenes.forEach((scene, i) => console.log(`  場景 ${i + 1}（${scene._time}${scene._speed > 1 ? `，${scene._speed} 倍速` : ''}）${scene.caption || ''}`));
+  console.log(`下一步：node scripts/demo.js check ${path.basename(file)}`);
 }
 
 // ---------- frames：影片抽格 ----------
@@ -377,4 +473,4 @@ async function frames({ flags }) {
   console.log(`已輸出 ${times.length} 格：${out}\n影片原始大小 ${info.width}x${info.height}；zoom 的 at 要用這個大小的像素座標（圖上的位置 ÷ 640 × ${info.width}）。`);
 }
 
-module.exports = { record, post, frames, footageSteps };
+module.exports = { record, post, arrange, frames, footageSteps };

@@ -53,6 +53,7 @@ function validate(board) {
     if (kinds.length !== 1) problems.push(`sources.${id} 要剛好有 page、image、video 其中一個`);
     if (src.page && !(Array.isArray(src.size) && src.size.length === 2)) problems.push(`sources.${id} 是網頁，要寫 size，例如 [900, 700]`);
   }
+  if ((board.scenes || []).some((scene) => 'part' in scene)) throw new Blocked('這份草稿還是切好的小段，還沒有整理成場景。', 'post 在沒有換場標記時先切成小段，要先決定每個小段屬於哪個重點。', '把每個小段的 seen 和 part 填好，執行 node scripts/demo.js arrange <分鏡表>，再寫字幕。', '不要自己把 part 欄位刪掉。');
   (board.scenes || []).forEach((scene, i) => {
     const where = `第 ${i + 1} 個場景`;
     if (!scene.source || !sources[scene.source]) problems.push(`${where} 的 source「${scene.source}」不在 sources 裡`);

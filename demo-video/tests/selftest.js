@@ -74,6 +74,35 @@ const jsonl = (file, rows) => fs.writeFileSync(file, rows.map((row) => JSON.stri
   step = run('frames', `--video=${footage}`, '--every=4', `--out=${path.join(out, 'frames.png')}`);
   record('frames：影片抽格', step.ok && fs.existsSync(path.join(out, 'frames.png')), step.ok ? '' : step.text);
 
+  // 使用者忘了按換場：切成小段等模型判斷，arrange 併成場景；之後改 _range、_speed 再 arrange 會重排
+  {
+    const loose = path.join(out, 'loose.jsonl'), parts = path.join(out, 'parts.json');
+    jsonl(loose, [meta, { type: 'down', t: 5.0, x: 640 - 2560, y: 480 }, { type: 'down', t: 12.0, x: 1920 - 2560, y: 960 }, { type: 'end', t: duration + 1 }]);
+    step = run('post', `--video=${footage}`, `--events=${loose}`, `--out=${parts}`, '--max=12');
+    let cut = null; try { cut = JSON.parse(fs.readFileSync(parts, 'utf8')); } catch (err) { /* 下面會記為失敗 */ }
+    const pieces = cut ? cut.scenes.length : 0;
+    const asked = step.ok && pieces >= 2 && cut.scenes.every((scene) => scene.part === 'TODO' && Array.isArray(scene._range)) && step.text.includes('arrange');
+    const early = run('check', parts);
+    let merged = null, retimed = null, arranged = { text: '' }, again = { text: '' };
+    if (asked) {
+      cut.scenes.forEach((scene, i) => { scene.seen = '畫面上是待辦清單'; scene.part = i === 0 ? 0 : i === 1 ? 1 : 2; });
+      fs.writeFileSync(parts, JSON.stringify(cut, null, 2));
+      arranged = run('arrange', parts);
+      try { merged = JSON.parse(fs.readFileSync(parts, 'utf8')); } catch (err) { /* 下面會記為失敗 */ }
+      if (arranged.ok && merged) {
+        const first = merged.scenes[0];
+        first._range = [first._range[0] + 0.5, first._range[1]]; first._speed = 2;
+        fs.writeFileSync(parts, JSON.stringify(merged, null, 2));
+        again = run('arrange', parts);
+        try { retimed = JSON.parse(fs.readFileSync(parts, 'utf8')); } catch (err) { /* 下面會記為失敗 */ }
+      }
+    }
+    const mergedOk = !!merged && merged.scenes.every((scene) => !('part' in scene) && scene.caption === 'TODO') && merged.scenes.length === Math.min(2, pieces - 1) && (merged._off || []).length === 1 && merged.scenes[0]._point === '新增項目';
+    const plays = retimed ? retimed.scenes[0].steps.filter((s) => s.do === 'play') : [];
+    const retimedOk = plays.length > 0 && Math.abs(plays[0].from - retimed.scenes[0]._range[0]) < 0.01 && plays.every((s) => s.rate >= 2);
+    record('post：沒按換場時切成小段；arrange 併成場景、剪掉無關的；改 _range、_speed 後重排', asked && !early.ok && early.text.includes('arrange') && arranged.ok && mergedOk && again.ok && retimedOk, asked && mergedOk && retimedOk ? '' : step.text + early.text + arranged.text + again.text);
+  }
+
   if (board) {
     const blocked = run('check', draft);
     // 只填字幕、沒填 seen：還是要擋下
@@ -103,9 +132,10 @@ const jsonl = (file, rows) => fs.writeFileSync(file, rows.map((row) => JSON.stri
         const post = (route, body) => fetch(url + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
         const loaded = await (await fetch(url + 'api/board')).json();
         const page = await (await fetch(url)).text();
+        const shared = await (await fetch(url + 'steps.js')).text();
         loaded.board.scenes[0].caption = '審片頁改的字';
         await post('api/export', { board: loaded.board });
-        for (let i = 0; i < 240; i++) { await new Promise((r) => setTimeout(r, 1000)); const job = await (await fetch(url + 'api/status')).json(); if (job.state !== 'running') { exported = job.state === 'done' && page.includes('匯出影片'); break; } }
+        for (let i = 0; i < 240; i++) { await new Promise((r) => setTimeout(r, 1000)); const job = await (await fetch(url + 'api/status')).json(); if (job.state !== 'running') { exported = job.state === 'done' && page.includes('匯出影片') && page.includes('id="tl"') && shared.includes('footageSteps'); break; } }
         reported = run('review', draft, '--result').text;
         await post('api/close', {});
       } catch (err) { reported = String(err.message); }

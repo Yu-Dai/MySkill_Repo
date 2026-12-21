@@ -6,6 +6,7 @@
  *   node demo.js record --prepare --out=<錄影檔> --points="重點一;重點二"   印出要先轉告使用者的錄影說明（不錄影）
  *   node demo.js record --go --out=<錄影檔>               Windows：開始錄螢幕與滑鼠點擊
  *   node demo.js post   --video=<錄影檔> --out=<草稿>      依錄影產生分鏡表草稿
+ *   node demo.js arrange <分鏡表>                         把填好 part 的小段併成場景；或照 _range、_speed 重新排步驟
  *   node demo.js frames --video=<錄影檔> --out=<圖>        把錄影抽格成一張圖
  *   node demo.js check  <分鏡表>                          快轉走一遍，確認每一步做得到
  *   node demo.js review <分鏡表>                          開審片頁讓使用者預覽、改字幕、匯出；--result 看他做了什麼
@@ -96,10 +97,10 @@ async function main() {
   const [command, ...rest] = process.argv.slice(2);
   const args = parseArgs(rest);
   const commands = { check, render };
-  for (const name of ['record', 'post', 'frames']) commands[name] = (a) => require('./lib/manual')[name](a);
+  for (const name of ['record', 'post', 'arrange', 'frames']) commands[name] = (a) => require('./lib/manual')[name](a);
   commands.review = (a) => require('./lib/review').review(a);
   if (!commands[command] || (args.positional.length === 0 && !['record', 'post', 'frames', 'review'].includes(command))) {
-    console.log('用法：node demo.js <record|post|frames|check|review|render> <分鏡表或參數>。說明見 SKILL.md。');
+    console.log('用法：node demo.js <record|post|arrange|frames|check|review|render> <分鏡表或參數>。說明見 SKILL.md。');
     process.exit(command ? 1 : 0);
   }
   try { await commands[command](args); } catch (err) {

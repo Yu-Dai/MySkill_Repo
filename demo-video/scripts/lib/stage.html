@@ -12,20 +12,20 @@ body{background:var(--bg0)}
  radial-gradient(700px 600px at 70% 10%,color-mix(in srgb,var(--glow3) 35%,transparent),transparent 60%),
  linear-gradient(135deg,var(--bg0),var(--bg1))}
 /* 左邊是演出區，放大時超出的部分會被裁掉，所以永遠不會蓋到右邊的字幕 */
-#clip{position:absolute;left:0;top:0;width:1070px;height:1080px;overflow:hidden;
+#clip{position:absolute;left:0;top:0;width:1280px;height:1080px;overflow:hidden;
  -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 50px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 50px),transparent)}
-#world{position:absolute;left:0;top:0;width:1070px;height:1080px;transform-origin:0 0;transition:transform .8s cubic-bezier(.65,0,.25,1)}
+#world{position:absolute;left:0;top:0;width:1280px;height:1080px;transform-origin:0 0;transition:transform .8s cubic-bezier(.65,0,.25,1)}
 .win{position:absolute;opacity:0;visibility:hidden;transform:translateY(40px) scale(.96);
  transition:opacity .45s ease,transform .45s cubic-bezier(.2,.8,.2,1),visibility 0s .45s}
 .win.card{border-radius:18px;overflow:hidden;background:#fff;box-shadow:0 40px 100px #000a,0 0 0 1px #ffffff22}
 .win.on{opacity:1;visibility:visible;transform:none;transition:opacity .45s ease,transform .45s cubic-bezier(.2,.8,.2,1),visibility 0s}
 .win>*{border:0;display:block;transform-origin:0 0}
 .win img,.win video{width:100%;height:100%;object-fit:fill}
-#backdrop{left:85px;top:150px;width:900px;height:600px;background:#161b2e;border-radius:18px;overflow:hidden;box-shadow:0 40px 100px #000a,0 0 0 1px #ffffff18}
+#backdrop{left:190px;top:150px;width:900px;height:600px;background:#161b2e;border-radius:18px;overflow:hidden;box-shadow:0 40px 100px #000a,0 0 0 1px #ffffff18}
 #backdrop .bar{height:44px;background:#1f2540;display:flex;align-items:center;gap:9px;padding:0 18px}
 #backdrop .bar i{width:13px;height:13px;border-radius:50%;background:#3a4266}
 #backdrop .ln{height:14px;border-radius:7px;margin-top:20px;opacity:.75}
-#keys{position:absolute;left:0;top:800px;width:1070px;display:flex;justify-content:center;gap:18px;opacity:0;transform:translateY(20px);transition:opacity .25s,transform .25s;z-index:7}
+#keys{position:absolute;left:0;top:800px;width:1280px;display:flex;justify-content:center;gap:18px;opacity:0;transform:translateY(20px);transition:opacity .25s,transform .25s;z-index:7}
 #keys.on{opacity:1;transform:none}
 #keys b{font-size:40px;font-weight:600;padding:18px 34px;border-radius:16px;background:#fff;color:#1c2340;box-shadow:0 8px 0 #aab3cc,0 20px 40px #0008}
 #cur{position:absolute;left:560px;top:1000px;width:34px;height:34px;z-index:9;opacity:0;filter:drop-shadow(0 3px 5px #0008);
@@ -34,12 +34,12 @@ body{background:var(--bg0)}
 #rip{position:absolute;left:-22px;top:-22px;width:44px;height:44px;border-radius:50%;border:3px solid var(--accent);opacity:0}
 #rip.go{animation:rip .45s ease-out}
 @keyframes rip{from{transform:scale(.3);opacity:1}to{transform:scale(1.4);opacity:0}}
-#cap{position:absolute;left:1110px;top:0;width:750px;height:1080px;display:flex;flex-direction:column;justify-content:center;
+#cap{position:absolute;left:1300px;top:0;width:570px;height:1080px;display:flex;flex-direction:column;justify-content:center;
  transition:opacity .3s ease,transform .3s ease;opacity:0;transform:translateY(16px)}
 #cap.on{opacity:1;transform:none}
 #cap .n{font-size:26px;font-weight:600;letter-spacing:.2em;color:var(--accent);margin-bottom:20px}
-#cap h1{font-size:72px;line-height:1.22;margin:0 0 26px;font-weight:600;text-wrap:balance}
-#cap p{font-size:32px;line-height:1.55;margin:0;color:var(--ink2);opacity:.85}
+#cap h1{font-size:60px;line-height:1.25;margin:0 0 24px;font-weight:600;text-wrap:balance}
+#cap p{font-size:30px;line-height:1.55;margin:0;color:var(--ink2);opacity:.85}
 #title{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;
  transition:opacity .5s ease,transform .5s ease;opacity:0;transform:scale(.97)}
 #title.on{opacity:1;transform:none}
@@ -53,7 +53,7 @@ body{background:var(--bg0)}
 body.wide #clip,body.wide #world{width:1920px;height:900px}
 body.wide #clip{-webkit-mask-image:linear-gradient(180deg,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(180deg,#000 calc(100% - 40px),transparent)}
 body.wide #cap{left:60px;top:900px;width:1800px;height:180px;flex-direction:row;flex-wrap:wrap;align-items:baseline;align-content:center;justify-content:center;gap:10px 28px}
-body.wide #cap .n{margin:0}body.wide #cap h1{font-size:52px;margin:0}body.wide #cap p{font-size:30px}
+body.wide #cap .n{margin:0}body.wide #cap h1{font-size:52px;line-height:1.22;margin:0}body.wide #cap p{font-size:30px}
 body.wide #keys{width:1920px;top:640px}body.wide #backdrop{left:510px;top:140px}
 /* 轉場：換段時整個畫面（視窗和字幕一起）的變化。動畫的正中間畫面是被蓋住或看不見的，字幕在那一刻換掉 */
 #frame{position:absolute;inset:0}

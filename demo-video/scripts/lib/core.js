@@ -13,7 +13,7 @@ const { spawn, spawnSync } = require('child_process');
 
 const STAGE = { width: 1920, height: 1080 };
 /** 演出區的中心與可用大小。預設左邊演出、右邊字幕；寬版是上面演出、下面字幕。 */
-const geometry = (board) => (board.layout === 'wide' ? { cx: 960, cy: 450, fitW: 1760, fitH: 810 } : { cx: 535, cy: 540, fitW: 950, fitH: 960 });
+const geometry = (board) => (board.layout === 'wide' ? { cx: 960, cy: 450, fitW: 1760, fitH: 810 } : { cx: 640, cy: 540, fitW: 1180, fitH: 960 });
 const FPS = 30;
 const MAX_SPEEDUP = 1.35; // 超過這個倍數就不再硬壓，改成提醒刪步驟
 const STEP_FIELDS = {

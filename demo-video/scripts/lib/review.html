@@ -66,6 +66,10 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;min-height:0}
 .card input[type=text]:focus{outline:none;border-color:var(--pri)}
 .card input.main{font-size:16px;font-weight:600}
 .card .count{font-size:12px;color:var(--dim);text-align:right;margin-top:2px}
+#cards{scroll-padding:12px}
+.sw{position:relative}
+#notes{position:relative;padding-right:34px}
+#notes button{position:absolute;right:4px;top:3px;border:0;background:transparent;color:inherit;padding:2px 8px;font-size:15px}
 .card .count.over{color:var(--warn)}
 .card .mini{padding:3px 10px;font-size:12px;border-radius:8px}
 #ask{border-top:1px solid var(--line);padding:14px 16px}
@@ -98,9 +102,9 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;min-height:0}
  <h1>審片<small id="name"></small></h1>
  <div id="opts">
  <div class="group"><span>風格</span><div id="themes" class="group"></div></div>
- <div class="group"><span>排版</span><div class="seg" id="layout"><button data-v="wide">字幕在下</button><button data-v="split">字幕在右</button></div></div>
- <div class="group"><span>轉場</span><div class="seg" id="motion"><button data-v="calm">無</button><button data-v="fade">淡入淡出</button><button data-v="push">推移</button><button data-v="zoom">縮放</button><button data-v="card">章節卡</button></div></div>
- <div class="group"><span>推近</span><div class="seg" id="zoom"><button data-v="1.3">輕</button><button data-v="1.5">中</button><button data-v="1.8">強</button></div></div>
+ <div class="group"><span>字幕位置</span><div class="seg" id="layout"><button data-v="wide" title="畫面最大，適合字小、內容多的軟體">在下面</button><button data-v="split" title="字幕比較大、比較醒目，畫面會小一點">在右邊</button></div></div>
+ <div class="group" title="一段換到下一段時的效果。點了會馬上播給你看。"><span>換段效果</span><div class="seg" id="motion"><button data-v="calm" title="直接換，不加效果">無</button><button data-v="fade" title="前一段淡出，下一段淡入">淡入淡出</button><button data-v="push" title="下一段從旁邊滑進來，把前一段推出去">滑入</button><button data-v="zoom" title="前一段縮小退場，下一段放大進場">縮放</button><button data-v="card" title="每一段開始前先用整個畫面秀出那一段的字幕">標題卡</button></div></div>
+ <div class="group" title="錄影時你點滑鼠的地方，影片會放大給觀眾看。這裡選放大多少。"><span>點擊時放大</span><div class="seg" id="zoom"><button data-v="1.3">小</button><button data-v="1.5">中</button><button data-v="1.8">大</button></div></div>
  </div>
  <span id="saved"></span>
  <button class="pri" id="export">匯出影片</button>
@@ -110,11 +114,11 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;min-height:0}
   <div id="notes"></div>
   <div id="view"><div id="fit"><iframe id="stage" src="about:blank"></iframe></div></div>
   <div id="tl"><canvas id="film"></canvas><div id="segs"></div><div id="head"></div></div>
-  <div id="tools"><button id="play">⏮ 從頭播放</button><button id="pause" title="也可以按空白鍵">▶ 從紅線播放</button><button id="stop">■ 停止</button><span id="total"></span><span class="gap"></span>
+  <div id="tools"><button id="pause" class="pri" title="也可以按空白鍵" style="min-width:92px">▶ 播放</button><button id="play" title="從片頭重新播一次">⏮ 回到開頭</button><span id="total"></span><span class="gap"></span>
    <button id="undo" title="Ctrl+Z" disabled>↶ 復原</button>
    <button id="split" title="在紅線的位置把這一段切成兩段">✂ 在紅線切開</button><button id="merge" title="和前一段合成一段">⇤ 併入前一段</button><button id="toggle">✕ 不要這段</button><span class="gap"></span>
    <span class="hint">這一段的速度</span><div class="seg" id="speed"><button data-v="1">正常</button><button data-v="2">2 倍</button><button data-v="4">4 倍</button></div>
-   <span class="hint" id="tip">點時間軸會從那裡開始播；按暫停（空白鍵）後再點，可以把紅線停在想切的位置。</span></div>
+   <span class="hint" id="tip">點時間軸就從那裡播。想切開某一段：先按暫停（空白鍵），點到想切的位置，再按「在紅線切開」。</span></div>
  </section>
  <aside id="right">
   <div id="cards"></div>
@@ -145,7 +149,7 @@ const THEMES = [
 const loaded = await api('/api/board');
 const board = loaded.board;
 $('#name').textContent = loaded.name;
-if ((board._notes || []).length) { $('#notes').style.display = 'block'; $('#notes').textContent = '提醒：' + board._notes.join('　'); }
+if ((board._notes || []).length) { $('#notes').style.display = 'block'; $('#notes').textContent = '提醒：' + board._notes.join('　').replace(/在審片頁按/g, '在下面的時間軸點').replace(/審片頁的時間軸上/g, '下面的時間軸上'); const x = document.createElement('button'); x.textContent = '✕'; x.title = '知道了，關掉'; x.onclick = () => { $('#notes').style.display = 'none'; }; $('#notes').appendChild(x); }
 const sourceId = Object.keys(board.sources)[0];
 // 關掉的段落存在 _off，重新打開審片頁時放回原本的位置
 const all = board.scenes.map((scene) => ({ scene, on: true }));
@@ -197,12 +201,13 @@ async function buildStage() {
   const frame = $('#stage');
   await new Promise((r) => { frame.onload = r; frame.src = '/stage?' + Date.now(); });
   S = frame.contentWindow.S; stageDoc = frame.contentDocument;
-  const area = board.layout === 'wide' ? { cx: 960, cy: 450, fitW: 1760, fitH: 810 } : { cx: 535, cy: 540, fitW: 950, fitH: 960 };
+  const area = board.layout === 'wide' ? { cx: 960, cy: 450, fitW: 1760, fitH: 810 } : { cx: 640, cy: 540, fitW: 1180, fitH: 960 };
   const k = Math.min(area.fitW / VW, area.fitH / VH, (board.sources[sourceId].scale || 1.25));
   win = { id: sourceId, kind: 'video', src: '/video', w: VW, h: VH, k, left: Math.round(area.cx - VW * k / 2), top: Math.round(area.cy - VH * k / 2) };
   S.build({ windows: [win], theme: {}, logo: '', layout: board.layout || 'split', motion: board.motion || 'calm', cx: area.cx, cy: area.cy });
   await S.ready();
   video = stageDoc.querySelector('#w-' + sourceId + ' video');
+  const first = all.find((x) => x.on); if (first) video.currentTime = first.scene._range[0] + 0.1; // 一開始不要停在被剪掉的畫面
   applyTheme();
 }
 function applyTheme() {
@@ -217,7 +222,7 @@ addEventListener('resize', fit);
 let run = 0, current = -1, active = false, held = false; // active：正在播；held：使用者按了暫停
 const toStage = (x, y) => [win.left + x * win.k, win.top + y * win.k];
 function stopAll() { run++; active = false; if (video) video.pause(); drawPause(); }
-function drawPause() { const b = $('#pause'); if (b) b.textContent = held ? '▶ 繼續' : active ? '⏸ 暫停' : '▶ 從紅線播放'; }
+function drawPause() { const b = $('#pause'); if (b) b.textContent = active && !held ? '⏸ 暫停' : '▶ 播放'; }
 async function resetStage() { S.title(false); S.curHide(); S.zoom(1, 0, 0); stageDoc.querySelector('#cap').classList.remove('on'); }
 function mark(i) { current = i; document.querySelectorAll('.card').forEach((c) => c.classList.toggle('on', Number(c.dataset.i) === i)); document.querySelectorAll('.sg').forEach((c) => c.classList.toggle('on', Number(c.dataset.i) === i)); drawTools(); const card = document.querySelector(`.card[data-i="${i}"]`); if (card && !card.contains(document.activeElement)) card.scrollIntoView({ block: 'nearest' }); }
 const numberOf = (i) => String(all.slice(0, i + 1).filter((a) => a.on).length).padStart(2, '0');
@@ -290,7 +295,7 @@ function draw() {
   drawTimeline(); drawTotal();
   all.forEach((a, i) => count(i)); mark(current);
 }
-function count(i) { const n = [...(all[i].scene.caption || '')].length; const el = document.querySelector(`[data-c="${i}"]`); if (!el) return; el.textContent = `${n} / 14 字`; el.classList.toggle('over', n > 14); }
+function count(i) { const n = [...(all[i].scene.caption || '')].length; const el = document.querySelector(`[data-c="${i}"]`); if (!el) return; el.textContent = n > 14 ? `${n} / 14 字，太長了，畫面上會擠成兩行` : `${n} / 14 字`; el.classList.toggle('over', n > 14); }
 $('#cards').addEventListener('input', (e) => {
   const el = e.target; if (el.type !== 'text') return;
   if (el.dataset.s != null) { const i = Number(el.dataset.s); all[i].scene[el.dataset.k] = el.value; if (el.dataset.k === 'caption') { count(i); document.querySelector(`.sg[data-i="${i}"]`).innerHTML = segLabel(i); } liveCaption(i); }
@@ -298,7 +303,7 @@ $('#cards').addEventListener('input', (e) => {
   changed();
 });
 $('#cards').addEventListener('focusin', (e) => {
-  const el = e.target; if (el.type !== 'text') return; snap();
+  const el = e.target; if (el.type !== 'text') return; snap(); el.closest('.card').scrollIntoView({ block: 'nearest' });
   if (el.dataset.s != null) { if (current !== Number(el.dataset.s)) still(Number(el.dataset.s)); }
   else { stopAll(); resetStage(); S.show(sourceId, false); mark(-2); S.title(true, board.title, el.dataset.k === 'outro' ? (board.outro || board.tagline || '') : (board.tagline || '')); }
 });
@@ -366,7 +371,7 @@ function playAt(t) {
 function togglePause() {
   const go = () => { let i = segAt(video.currentTime); if (all[i].on) return playAt(video.currentTime); while (i < all.length && !all[i].on) i++; return i < all.length ? play(null, i) : play(null); }; // 紅線停在剪掉的段落時，從下一段播
   if (held) { held = false; if (!active) go(); else drawPause(); return; }
-  if (active) { held = true; video.pause(); drawPause(); tip('暫停了。點時間軸可以移動紅線，按「繼續」從紅線接著播。'); return; }
+  if (active) { held = true; video.pause(); drawPause(); tip('暫停了。點時間軸可以移動紅線，再按「播放」就從紅線接著播。'); return; }
   go();
 }
 const timeOf = (e) => { const box = $('#tl').getBoundingClientRect(); return Math.min(DUR, Math.max(0, (e.clientX - box.left) / box.width * DUR)); };
@@ -431,7 +436,6 @@ async function filmstrip() {
   }
 }
 $('#play').onclick = () => play(null);
-$('#stop').onclick = () => { held = false; stopAll(); };
 $('#pause').onclick = togglePause;
 // 空白鍵一律是播放／暫停（打字的時候除外）。按鈕點完就放掉焦點，不然空白鍵會再按一次那顆按鈕。
 document.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) b.blur(); });
@@ -454,7 +458,7 @@ function drawSeg() {
   const scales = all.flatMap((a) => (a.scene.steps || []).filter((s) => s.do === 'zoom').map((s) => s.scale || 1.35));
   document.querySelectorAll('#zoom button').forEach((b) => b.classList.toggle('on', scales.length > 0 && scales.every((s) => s === Number(b.dataset.v))));
 }
-$('#layout').addEventListener('click', async (e) => { const b = e.target.closest('button'); if (!b) return; const at = current; stopAll(); snap(); board.layout = b.dataset.v; drawSeg(); await buildStage(); if (at >= 0) still(at); else play(null); changed(); });
+$('#layout').addEventListener('click', async (e) => { const b = e.target.closest('button'); if (!b) return; const at = current; stopAll(); snap(); board.layout = b.dataset.v; drawSeg(); await buildStage(); still(at >= 0 && all[at].on ? at : all.findIndex((a) => a.on)); changed(); });
 // 換動態之後，從目前這一段的前一段播起，馬上看得到轉場
 $('#motion').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; snap(); board.motion = b.dataset.v; S.motion(board.motion); drawSeg(); changed(); const on = all.map((a, i) => (a.on ? i : -1)).filter((i) => i >= 0); const at = on.indexOf(current); play(null, on[Math.max(0, Math.min(at < 0 ? 0 : at, on.length - 2))]); });
 $('#zoom').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; snap(); board._zoom = Number(b.dataset.v); for (const a of all) for (const s of a.scene.steps || []) if (s.do === 'zoom') s.scale = board._zoom; drawSeg(); changed(); const at = current >= 0 ? current : all.findIndex((a) => a.on); play(at); });

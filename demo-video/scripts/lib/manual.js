@@ -377,7 +377,7 @@ async function arrange({ positional }) {
     board.scenes = kept; if (off.length) board._off = off; else delete board._off;
     const notes = [];
     const cutSeconds = off.reduce((sum, item) => sum + item.scene._range[1] - item.scene._range[0], 0);
-    if (off.length) notes.push(`錄影裡有 ${off.length} 段（共約 ${cutSeconds.toFixed(0)} 秒）看起來和重點無關，先剪掉了：${off.map((item) => item.scene._time).join('、')}。想放回來可以在審片頁的時間軸上打開。`);
+    if (off.length) notes.push(`錄影裡有 ${off.length} 段（共約 ${cutSeconds.toFixed(0)} 秒）看起來和重點無關，先剪掉了：${off.map((item) => item.scene._time).join('、')}。想放回來，在審片頁按那一段的「放回影片」就好。`);
     if (points) {
       const missing = points.filter((point) => !kept.some((scene) => scene._point === point));
       if (missing.length) notes.push(`你列的重點裡，這幾個在錄影中沒有看到：${missing.join('、')}。`);

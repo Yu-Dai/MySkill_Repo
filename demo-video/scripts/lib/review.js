@@ -94,7 +94,7 @@ function result(file) {
   const state = readState(file);
   const name = path.basename(file);
   if (!state) throw new Blocked('這份分鏡表還沒有開過審片頁。', '找不到審片頁留下的狀態。', `先執行 node scripts/demo.js review ${name}。`, '不要自己假設使用者已經同意。');
-  if (state.feedback) return console.log(`使用者在審片頁寫了修改意見：\n  ${state.feedback}\n使用者在頁面上改過的字幕、風格都已經存進 ${name}。下一步：照這個意見改 ${name}（不要動使用者自己改過的地方），執行 check，再執行 review ${name} 讓使用者再看一次。`);
+  if (state.feedback) return console.log(`使用者在審片頁寫了修改意見：\n  ${state.feedback}\n${state.scenes && state.scenes.length ? `使用者寫的時候，畫面上的段落是（意見裡的「第幾段」照這個對）：\n  ${state.scenes.join('\n  ')}\n` : ''}使用者在頁面上改過的字幕、風格都已經存進 ${name}。下一步：照這個意見改 ${name}（不要動使用者自己改過的地方），執行 check，再執行 review ${name} 讓使用者再看一次。`);
   if (state.out) return console.log(`使用者已經在審片頁匯出影片：${state.out}\n總覽圖：${state.out.replace(/\.[^.]+$/, '')}-sheet.png\n下一步：打開總覽圖檢查（重點有沒有在畫面裡、字幕有沒有擠成三行以上、有沒有不該公開的東西），沒問題就把影片路徑交給使用者。使用者是自己按匯出的，不需要再執行 render。`);
   if (state.open && alive(state.pid)) return console.log(`審片頁還開著（${state.url}），使用者還沒有匯出，也沒有寫修改意見。問使用者：是不是還在調整？需要幫忙嗎？`);
   console.log(`使用者關掉了審片頁，沒有匯出影片。問使用者接下來想怎麼做：再開一次審片頁（review ${name}），或直接照目前的草稿輸出。`);
@@ -130,10 +130,10 @@ async function serveInner(file, flags) {
     child.on('close', (code) => resolve({ ok: code === 0, text }));
   });
   async function exportVideo() {
-    Object.assign(job, { state: 'running', lines: ['檢查分鏡表…'], out: null, error: null });
+    Object.assign(job, { state: 'running', phase: 'check', lines: ['檢查分鏡表…'], out: null, error: null, canReveal: process.platform === 'win32' });
     const checked = await run(['check', file]);
     if (!checked.ok) return Object.assign(job, { state: 'error', error: checked.text.trim() });
-    job.lines.push('輸出影片…');
+    job.lines.push('輸出影片…'); job.phase = 'render';
     // 使用者是在審片頁親自按下匯出的，所以這裡帶 --confirmed
     const rendered = await run(['render', file, '--confirmed', `--out=${out}`]);
     if (!rendered.ok) return Object.assign(job, { state: 'error', error: rendered.text.trim() });
@@ -159,7 +159,9 @@ async function serveInner(file, flags) {
       if (!body) return send(res, 400, { error: 'bad json' });
       if (url === '/api/save') { save(body.board); return send(res, 200, { ok: true }); }
       if (url === '/api/export') { if (job.state === 'running') return send(res, 409, { error: 'busy' }); save(body.board); exportVideo(); return send(res, 200, { ok: true }); }
-      if (url === '/api/feedback') { save(body.board); send(res, 200, { ok: true }); return finish({ feedback: String(body.text || '').trim() }); }
+      if (url === '/api/feedback') { save(body.board); send(res, 200, { ok: true }); return finish({ feedback: String(body.text || '').trim(), scenes: Array.isArray(body.scenes) ? body.scenes.map(String) : null }); }
+      // 在檔案總管裡選取輸出的影片（只有 Windows）
+      if (url === '/api/reveal') { if (job.out && process.platform === 'win32') spawn('explorer.exe', [`/select,${job.out}`], { detached: true, stdio: 'ignore' }).unref(); return send(res, 200, { ok: true }); }
       if (url === '/api/close') { send(res, 200, { ok: true }); return finish({}); }
       send(res, 404, { error: 'not found' });
     } catch (err) { send(res, 500, { error: String(err.message) }); }
@@ -173,7 +175,7 @@ async function serveInner(file, flags) {
   setTimeout(() => finish({}), 4 * 3600 * 1000).unref(); // 放著沒人用，四小時後自己結束
 
   const outcome = await closed;
-  state.open = false; state.feedback = outcome.feedback || null; writeState();
+  state.open = false; state.feedback = outcome.feedback || null; state.scenes = outcome.scenes || null; writeState();
   server.close(); if (server.closeAllConnections) server.closeAllConnections();
   process.exit(0);
 }

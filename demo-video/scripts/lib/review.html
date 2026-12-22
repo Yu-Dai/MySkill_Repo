@@ -11,7 +11,8 @@ button.pri{background:var(--pri);border-color:var(--pri);color:#fff;font-weight:
 button.pri:hover{filter:brightness(1.08)}
 button:disabled{opacity:.5;cursor:default}
 #app{display:grid;grid-template-rows:auto 1fr;height:100%}
-header{display:flex;align-items:center;gap:22px;padding:12px 20px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
+header{display:flex;align-items:center;gap:18px;padding:10px 20px;border-bottom:1px solid var(--line);background:var(--panel)}
+#opts{display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;flex:1;min-width:0}
 header h1{font-size:17px;margin:0;font-weight:600;white-space:nowrap}
 header h1 small{color:var(--dim);font-weight:400;margin-left:8px}
 .group{display:flex;align-items:center;gap:8px}
@@ -26,7 +27,7 @@ header h1 small{color:var(--dim);font-weight:400;margin-left:8px}
 .spacer{flex:1}
 main{display:grid;grid-template-columns:minmax(0,1fr) 400px;min-height:0}
 #left{padding:20px;display:flex;flex-direction:column;gap:14px;min-width:0;min-height:0}
-#view{position:relative;flex:1;min-height:0;display:grid;place-items:center}
+#view{position:relative;flex:1;min-height:0;display:grid;place-items:center;overflow:hidden}
 #fit{position:relative;border-radius:14px;overflow:hidden;box-shadow:0 20px 60px #0009;background:#000}
 #stage{position:absolute;left:0;top:0;width:1920px;height:1080px;border:0;transform-origin:0 0;pointer-events:none}
 #bar{display:flex;gap:6px;height:46px}
@@ -81,15 +82,26 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;min-height:0}
 #box video{width:100%;border-radius:12px;background:#000;display:none}
 #box .path{color:var(--dim);font-size:13px;margin:10px 0;word-break:break-all}
 #box .row{display:flex;gap:10px;justify-content:flex-end;margin-top:14px}
+#total{color:var(--dim);font-size:13px;white-space:nowrap}
+.card.cut{padding:8px 14px}
+.card.cut .top{margin:0}
+#prog{height:8px;border-radius:4px;background:#0b0e14;overflow:hidden;margin:6px 0 10px}
+#prog i{display:block;height:100%;width:0;background:var(--pri);transition:width .4s}
+#mstat{color:var(--ink);font-size:15px}
+#box details{margin-top:10px;color:var(--dim);font-size:13px}
+#box details pre{margin-top:8px}
+@media (max-width:1450px){main{grid-template-columns:minmax(0,1fr) 340px}header{gap:12px;padding:8px 14px}#opts{gap:6px 12px}.seg button{padding:6px 9px;font-size:14px}.sw{width:40px;height:30px}#left{padding:12px;gap:10px}#tl{height:60px}}
+@media (max-height:800px){#notes{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#ask textarea{height:44px}}
 </style></head><body>
 <div id="app">
 <header>
  <h1>審片<small id="name"></small></h1>
+ <div id="opts">
  <div class="group"><span>風格</span><div id="themes" class="group"></div></div>
  <div class="group"><span>排版</span><div class="seg" id="layout"><button data-v="wide">字幕在下</button><button data-v="split">字幕在右</button></div></div>
  <div class="group"><span>轉場</span><div class="seg" id="motion"><button data-v="calm">無</button><button data-v="fade">淡入淡出</button><button data-v="push">推移</button><button data-v="zoom">縮放</button><button data-v="card">章節卡</button></div></div>
  <div class="group"><span>推近</span><div class="seg" id="zoom"><button data-v="1.3">輕</button><button data-v="1.5">中</button><button data-v="1.8">強</button></div></div>
- <div class="spacer"></div>
+ </div>
  <span id="saved"></span>
  <button class="pri" id="export">匯出影片</button>
 </header>
@@ -98,7 +110,8 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;min-height:0}
   <div id="notes"></div>
   <div id="view"><div id="fit"><iframe id="stage" src="about:blank"></iframe></div></div>
   <div id="tl"><canvas id="film"></canvas><div id="segs"></div><div id="head"></div></div>
-  <div id="tools"><button id="play">⏮ 從頭播放</button><button id="pause" title="也可以按空白鍵">▶ 從紅線播放</button><button id="stop">■ 停止</button><span class="gap"></span>
+  <div id="tools"><button id="play">⏮ 從頭播放</button><button id="pause" title="也可以按空白鍵">▶ 從紅線播放</button><button id="stop">■ 停止</button><span id="total"></span><span class="gap"></span>
+   <button id="undo" title="Ctrl+Z" disabled>↶ 復原</button>
    <button id="split" title="在紅線的位置把這一段切成兩段">✂ 在紅線切開</button><button id="merge" title="和前一段合成一段">⇤ 併入前一段</button><button id="toggle">✕ 不要這段</button><span class="gap"></span>
    <span class="hint">這一段的速度</span><div class="seg" id="speed"><button data-v="1">正常</button><button data-v="2">2 倍</button><button data-v="4">4 倍</button></div>
    <span class="hint" id="tip">點時間軸會從那裡開始播；按暫停（空白鍵）後再點，可以把紅線停在想切的位置。</span></div>
@@ -106,13 +119,13 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;min-height:0}
  <aside id="right">
   <div id="cards"></div>
   <div id="ask">
-   <textarea id="feedback" placeholder="想大改？寫一句話交給 AI，例如「第 2 段的字幕太生硬，改口語一點」"></textarea>
+   <textarea id="feedback" placeholder="想大改？寫一句話交給 AI，例如「第 2 段的字幕太生硬，改口語一點」（段落編號就是影片左下角的數字）"></textarea>
    <div class="row"><button id="send">請 AI 修改</button><button id="done">完成，關閉</button></div>
   </div>
  </aside>
 </main>
 </div>
-<div id="modal"><div id="box"><h2 id="mtitle">正在輸出影片…</h2><pre id="mlog"></pre><video id="mvideo" controls></video><div class="path" id="mpath"></div><div class="row"><button id="mclose">回去再調整</button></div></div></div>
+<div id="modal"><div id="box"><h2 id="mtitle">正在輸出影片…</h2><div id="mrun"><div id="mstat"></div><div id="prog"><i></i></div><details><summary>詳細紀錄</summary><pre id="mlog"></pre></details></div><pre id="merr" style="display:none"></pre><video id="mvideo" controls></video><div class="path" id="mpath"></div><div class="row"><button id="mcopy" style="display:none">複製檔案位置</button><button id="mreveal" style="display:none">開啟資料夾</button><button id="mclose">回去再調整</button></div></div></div>
 <script src="/steps.js"></script>
 <script>
 (async function () {
@@ -196,7 +209,8 @@ function applyTheme() {
   const vars = themeId === 'brand' ? brand(brandColor) : THEMES.find((t) => t.id === themeId).vars;
   for (const key of THEME_KEYS) { if (vars[key]) stageDoc.documentElement.style.setProperty('--' + key, vars[key]); else stageDoc.documentElement.style.removeProperty('--' + key); }
 }
-function fit() { const box = $('#view').getBoundingClientRect(); const k = Math.min(box.width / 1920, box.height / 1080); $('#fit').style.width = 1920 * k + 'px'; $('#fit').style.height = 1080 * k + 'px'; $('#stage').style.transform = `scale(${k})`; }
+new ResizeObserver(() => fit()).observe($('#view'));
+function fit() { if (!$('#view')) return; const box = $('#view').getBoundingClientRect(); const k = Math.min(box.width / 1920, box.height / 1080); $('#fit').style.width = 1920 * k + 'px'; $('#fit').style.height = 1080 * k + 'px'; $('#stage').style.transform = `scale(${k})`; }
 addEventListener('resize', fit);
 
 // ---------- 播放：和輸出時同一套步驟，只是在這裡即時演 ----------
@@ -205,8 +219,10 @@ const toStage = (x, y) => [win.left + x * win.k, win.top + y * win.k];
 function stopAll() { run++; active = false; if (video) video.pause(); drawPause(); }
 function drawPause() { const b = $('#pause'); if (b) b.textContent = held ? '▶ 繼續' : active ? '⏸ 暫停' : '▶ 從紅線播放'; }
 async function resetStage() { S.title(false); S.curHide(); S.zoom(1, 0, 0); stageDoc.querySelector('#cap').classList.remove('on'); }
-function mark(i) { current = i; document.querySelectorAll('.card').forEach((c) => c.classList.toggle('on', Number(c.dataset.i) === i)); document.querySelectorAll('.sg').forEach((c) => c.classList.toggle('on', Number(c.dataset.i) === i)); drawTools(); }
+function mark(i) { current = i; document.querySelectorAll('.card').forEach((c) => c.classList.toggle('on', Number(c.dataset.i) === i)); document.querySelectorAll('.sg').forEach((c) => c.classList.toggle('on', Number(c.dataset.i) === i)); drawTools(); const card = document.querySelector(`.card[data-i="${i}"]`); if (card && !card.contains(document.activeElement)) card.scrollIntoView({ block: 'nearest' }); }
 const numberOf = (i) => String(all.slice(0, i + 1).filter((a) => a.on).length).padStart(2, '0');
+/** 給人看的名字：只有會進影片的段落有編號，和影片裡、AI 的草稿表是同一套。 */
+const nameOf = (i) => (all[i].on ? `第 ${Number(numberOf(i))} 段` : '剪掉的這一段');
 
 async function play(only, from, startAt) {
   stopAll(); const my = run; const alive = () => my === run; held = false; active = true; drawPause();
@@ -266,15 +282,15 @@ function draw() {
     <input type="text" class="main" data-k="title" value="${esc(board.title)}" placeholder="產品名稱">
     <input type="text" data-k="tagline" value="${esc(board.tagline)}" placeholder="一句話標語（可以留空）">
     <input type="text" data-k="outro" value="${esc(board.outro)}" placeholder="片尾的一句話（留空就用標語）"></div>` +
-    all.map((a, i) => `<div class="card ${a.on ? '' : 'off'}" data-i="${i}"><div class="top"><b>第 ${i + 1} 段</b><span>${esc(a.scene._time || '')}</span><span class="spacer"></span>
-      <button class="mini" data-play="${i}">▶ 預覽</button><label class="tg"><input type="checkbox" data-on="${i}" ${a.on ? 'checked' : ''}>放進影片</label></div>
+    all.map((a, i) => (a.on ? '' : `<div class="card cut off" data-i="${i}"><div class="top"><span>已剪掉　${esc(a.scene._time || '')}${a.scene.caption ? '　' + esc(a.scene.caption) : ''}</span><span class="spacer"></span><button class="mini" data-back="${i}">放回影片</button></div></div>`) || `<div class="card" data-i="${i}"><div class="top"><b>${nameOf(i)}</b><span>${esc(a.scene._time || '')}</span><span class="spacer"></span>
+      <button class="mini" data-play="${i}">▶ 預覽</button><label class="tg"><input type="checkbox" data-on="${i}" checked>放進影片</label></div>
       <input type="text" class="main" data-s="${i}" data-k="caption" value="${esc(a.scene.caption)}" placeholder="主字幕">
       <div class="count" data-c="${i}"></div>
       <input type="text" data-s="${i}" data-k="sub" value="${esc(a.scene.sub)}" placeholder="副字幕（可以留空）"></div>`).join('');
-  drawTimeline();
+  drawTimeline(); drawTotal();
   all.forEach((a, i) => count(i)); mark(current);
 }
-function count(i) { const n = [...(all[i].scene.caption || '')].length; const el = document.querySelector(`[data-c="${i}"]`); el.textContent = `${n} / 14 字`; el.classList.toggle('over', n > 14); }
+function count(i) { const n = [...(all[i].scene.caption || '')].length; const el = document.querySelector(`[data-c="${i}"]`); if (!el) return; el.textContent = `${n} / 14 字`; el.classList.toggle('over', n > 14); }
 $('#cards').addEventListener('input', (e) => {
   const el = e.target; if (el.type !== 'text') return;
   if (el.dataset.s != null) { const i = Number(el.dataset.s); all[i].scene[el.dataset.k] = el.value; if (el.dataset.k === 'caption') { count(i); document.querySelector(`.sg[data-i="${i}"]`).innerHTML = segLabel(i); } liveCaption(i); }
@@ -282,21 +298,45 @@ $('#cards').addEventListener('input', (e) => {
   changed();
 });
 $('#cards').addEventListener('focusin', (e) => {
-  const el = e.target; if (el.type !== 'text') return;
+  const el = e.target; if (el.type !== 'text') return; snap();
   if (el.dataset.s != null) { if (current !== Number(el.dataset.s)) still(Number(el.dataset.s)); }
   else { stopAll(); resetStage(); S.show(sourceId, false); mark(-2); S.title(true, board.title, el.dataset.k === 'outro' ? (board.outro || board.tagline || '') : (board.tagline || '')); }
 });
-$('#cards').addEventListener('click', (e) => { if (e.target.dataset.play != null) play(Number(e.target.dataset.play)); });
+$('#cards').addEventListener('click', (e) => { if (e.target.dataset.play != null) play(Number(e.target.dataset.play)); if (e.target.dataset.back != null) { mark(Number(e.target.dataset.back)); $('#toggle').click(); } });
 $('#cards').addEventListener('change', (e) => {
   if (e.target.dataset.on == null) return;
   const i = Number(e.target.dataset.on);
   if (!e.target.checked && all.filter((a) => a.on).length === 1) { e.target.checked = true; return; } // 至少留一段
-  all[i].on = e.target.checked; draw(); changed();
+  snap(); all[i].on = e.target.checked; draw(); changed(); tip('這一段不會放進影片。按「復原」或右邊的「放回影片」可以拿回來。');
 });
 
+// ---------- 復原：每次改動之前先記下整份狀態 ----------
+const past = [];
+const KEEP = ['title', 'tagline', 'outro', 'layout', 'motion', '_zoom'];
+const shot = () => JSON.stringify({ all, themeId, brandColor, board: Object.fromEntries(KEEP.map((k) => [k, board[k]])) });
+function snap() { const now = shot(); if (past[past.length - 1] !== now) past.push(now); if (past.length > 60) past.shift(); $('#undo').disabled = false; }
+async function undo() {
+  const now = shot(); let back = past.pop(); while (back === now && past.length) back = past.pop();
+  $('#undo').disabled = past.length === 0;
+  if (back == null || back === now) return tip('沒有可以復原的了。');
+  const was = JSON.parse(back); const layoutWas = board.layout;
+  stopAll(); all.splice(0, all.length, ...was.all); themeId = was.themeId; brandColor = was.brandColor;
+  for (const k of KEEP) { if (was.board[k] === undefined) delete board[k]; else board[k] = was.board[k]; }
+  if (board.layout !== layoutWas) await buildStage(); else { S.motion(board.motion || 'calm'); applyTheme(); }
+  draw(); drawThemes(); drawSeg(); const i = Math.min(Math.max(0, current), all.length - 1); mark(i); changed(); tip('已經復原上一步。');
+}
+$('#undo').onclick = undo;
+document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ' && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) { e.preventDefault(); undo(); } });
+// ---------- 成品大約多長 ----------
+function drawTotal() {
+  let sec = board.title ? 4 : 0;
+  for (const a of all) { if (!a.on) continue; sec += 0.5 + (a.scene.hold == null ? 0.5 : a.scene.hold) + 0.6;
+    for (const st of a.scene.steps || []) sec += st.do === 'play' ? Math.max(0, ((st.to == null ? DUR : st.to) - (st.from || 0)) / (st.rate || 1)) : st.do === 'zoom' ? 0.8 + (st.hold == null ? 1.2 : st.hold) : st.do === 'unzoom' ? 0.8 : st.do === 'tap' ? 0.25 : st.do === 'wait' ? st.seconds : 0; }
+  const n = Math.round(sec); $('#total').textContent = `成品約 ${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
+}
 // ---------- 時間軸：選段落、拖邊界、切開、合併、拿掉、加速 ----------
 const pct = (t) => (t / DUR * 100) + '%';
-const segLabel = (i) => { const a = all[i]; return `${i + 1}　${esc(a.scene.caption) || (a.on ? '<i>還沒有字幕</i>' : '')}${a.on ? '' : '<i>不放進影片</i>'}${a.scene._speed > 1 ? `<i>${a.scene._speed} 倍速</i>` : ''}`; };
+const segLabel = (i) => { const a = all[i]; return `${a.on ? Number(numberOf(i)) + '　' : ''}${esc(a.scene.caption) || (a.on ? '<i>還沒有字幕</i>' : '')}${a.on ? '' : '<i>已剪掉</i>'}${a.scene._speed > 1 ? `<i>${a.scene._speed} 倍速</i>` : ''}`; };
 function drawTimeline() {
   $('#segs').innerHTML = all.map((a, i) => `<div class="sg ${a.on ? '' : 'off'}" data-i="${i}" style="left:${pct(a.scene._range[0])};width:${pct(a.scene._range[1] - a.scene._range[0])}">${segLabel(i)}</div>`).join('') +
     all.slice(0, -1).map((a, i) => `<div class="hd" data-h="${i}" style="left:${pct(a.scene._range[1])}"></div>`).join('');
@@ -313,7 +353,7 @@ const segAt = (t) => Math.max(0, all.findIndex((a) => t >= a.scene._range[0] && 
 /** 把畫面停在錄影的某一秒，並選到那一段。 */
 async function seek(t) {
   stopAll(); await resetStage();
-  const i = segAt(t); mark(i); tip(`第 ${i + 1} 段，紅線在第 ${t.toFixed(1)} 秒。`);
+  const i = segAt(t); mark(i); tip(all[i].on ? `${nameOf(i)}，紅線在錄影的第 ${t.toFixed(1)} 秒。` : '這一段已經剪掉，不會進影片。想放回來按「↩ 放回影片」。');
   S.show(sourceId, true); video.currentTime = Math.min(Math.max(0, t), DUR - 0.05);
   if (all[i].on && all[i].scene.caption) S.cap(numberOf(i), all[i].scene.caption, all[i].scene.sub || '');
 }
@@ -321,20 +361,20 @@ async function seek(t) {
 function playAt(t) {
   let i = segAt(t);
   if (all[i].on) return play(null, i, Math.min(t, all[i].scene._range[1] - 0.2));
-  while (i < all.length && !all[i].on) i++;
-  return i < all.length ? play(null, i) : seek(t);
+  return seek(t); // 剪掉的段落：停在那裡讓使用者看是什麼，並選中它
 }
 function togglePause() {
-  if (held) { held = false; if (!active) playAt(video.currentTime); else drawPause(); return; }
+  const go = () => { let i = segAt(video.currentTime); if (all[i].on) return playAt(video.currentTime); while (i < all.length && !all[i].on) i++; return i < all.length ? play(null, i) : play(null); }; // 紅線停在剪掉的段落時，從下一段播
+  if (held) { held = false; if (!active) go(); else drawPause(); return; }
   if (active) { held = true; video.pause(); drawPause(); tip('暫停了。點時間軸可以移動紅線，按「繼續」從紅線接著播。'); return; }
-  playAt(video.currentTime);
+  go();
 }
 const timeOf = (e) => { const box = $('#tl').getBoundingClientRect(); return Math.min(DUR, Math.max(0, (e.clientX - box.left) / box.width * DUR)); };
 let dragging = null;
 $('#tl').addEventListener('pointerdown', (e) => {
   const handle = e.target.closest('.hd');
   if (!handle) { const t = timeOf(e); if (held) seek(t); else playAt(t); return; } // 暫停中只移動紅線，其他時候從那裡接著播
-  stopAll(); dragging = Number(handle.dataset.h); handle.classList.add('drag'); handle.setPointerCapture(e.pointerId);
+  stopAll(); snap(); dragging = Number(handle.dataset.h); handle.classList.add('drag'); handle.setPointerCapture(e.pointerId);
 });
 $('#tl').addEventListener('pointermove', (e) => {
   if (dragging == null) return;
@@ -346,13 +386,13 @@ $('#tl').addEventListener('pointermove', (e) => {
   document.querySelector(`.hd[data-h="${dragging}"]`).style.left = pct(t);
   S.show(sourceId, true); video.currentTime = t; tip(`邊界在第 ${t.toFixed(1)} 秒`);
 });
-const endDrag = () => { if (dragging == null) return; regen(all[dragging]); regen(all[dragging + 1]); const i = dragging; dragging = null; draw(); mark(i); changed(); tip('邊界改好了。'); };
+const endDrag = () => { if (dragging == null) return; regen(all[dragging]); regen(all[dragging + 1]); const i = all[dragging].on || !all[dragging + 1].on ? dragging : dragging + 1; dragging = null; draw(); mark(i); changed(); tip('邊界改好了。'); };
 $('#tl').addEventListener('pointerup', endDrag); $('#tl').addEventListener('pointercancel', endDrag);
 $('#split').onclick = () => {
   const a = all[current]; if (!a) return;
   const t = round(video.currentTime), [from, to] = a.scene._range;
   if (t - from < 0.5 || to - t < 0.5) return tip('紅線離這一段的頭或尾太近（至少要隔半秒）。先按暫停，再在時間軸上點一下想切的位置。', true);
-  stopAll();
+  stopAll(); snap();
   const second = { scene: { ...a.scene, _range: [t, to], caption: '', sub: '', seen: undefined, _point: undefined, _frames: undefined }, on: a.on };
   a.scene._range = [from, t]; regen(a); regen(second);
   all.splice(current + 1, 0, second); draw(); mark(current + 1); changed();
@@ -361,19 +401,24 @@ $('#split').onclick = () => {
 };
 $('#merge').onclick = () => {
   if (current < 1 || !all[current]) return;
-  stopAll(); const prev = all[current - 1], a = all[current];
-  prev.scene._range = [prev.scene._range[0], a.scene._range[1]]; prev.on = prev.on || a.on;
-  if (!prev.scene.caption) { prev.scene.caption = a.scene.caption; prev.scene.sub = a.scene.sub; }
-  regen(prev); all.splice(current, 1); draw(); mark(current - 1); changed(); tip('已經併成一段。');
+  stopAll(); snap(); const prev = all[current - 1], a = all[current];
+  const lost = prev.on && a.on && prev.scene.caption && a.scene.caption ? a.scene.caption : '';
+  const revived = !prev.on && a.on; // 前一段本來是剪掉的：合併等於把它放回來
+  prev.scene._range = [prev.scene._range[0], a.scene._range[1]];
+  if (!prev.on || !prev.scene.caption) { prev.scene.caption = a.scene.caption; prev.scene.sub = a.scene.sub; }
+  if (!prev.on && a.scene._speed) prev.scene._speed = a.scene._speed;
+  prev.on = prev.on || a.on;
+  regen(prev); all.splice(current, 1); draw(); mark(current - 1); changed();
+  tip(lost ? `已經併成一段，用的是前一段的字幕；「${lost}」沒有保留。不是你要的就按「復原」。` : revived ? '已經併成一段，前面剪掉的部分也一起放回影片了。不是你要的就按「復原」。' : '已經併成一段。', !!(lost || revived));
 };
 $('#toggle').onclick = () => {
   const a = all[current]; if (!a) return;
   if (a.on && all.filter((x) => x.on).length === 1) return tip('至少要留一段。', true);
-  a.on = !a.on; if (a.on && (a.scene.steps || []).length === 0) regen(a);
+  snap(); a.on = !a.on; if (a.on && (a.scene.steps || []).length === 0) regen(a);
   draw(); mark(current); changed(); tip(a.on ? (a.scene.caption ? '已經放回影片。' : '已經放回影片，請在右邊替它寫字幕。') : '這一段不會放進影片。');
 };
-$('#speed').addEventListener('click', (e) => { const b = e.target.closest('button'); const a = all[current]; if (!b || !a) return; a.scene._speed = Number(b.dataset.v); if (a.scene._speed === 1) delete a.scene._speed; regen(a); draw(); mark(current); changed(); if (a.on) play(current); });
-(function tick() { if (video && DUR) $('#head').style.left = pct(Math.min(DUR, video.currentTime)); requestAnimationFrame(tick); })();
+$('#speed').addEventListener('click', (e) => { const b = e.target.closest('button'); const a = all[current]; if (!b || !a) return; snap(); a.scene._speed = Number(b.dataset.v); if (a.scene._speed === 1) delete a.scene._speed; regen(a); draw(); mark(current); changed(); if (a.on) play(current); });
+(function tick() { const head = $('#head'); if (!head) return; if (video && DUR) head.style.left = pct(Math.min(DUR, video.currentTime)); requestAnimationFrame(tick); })();
 /** 時間軸底下的縮圖：用另一個影片元素逐格取，不影響預覽。 */
 async function filmstrip() {
   const canvas = $('#film'); const box = $('#tl').getBoundingClientRect();
@@ -388,14 +433,18 @@ async function filmstrip() {
 $('#play').onclick = () => play(null);
 $('#stop').onclick = () => { held = false; stopAll(); };
 $('#pause').onclick = togglePause;
-document.addEventListener('keydown', (e) => { if (e.code !== 'Space' || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(e.target.tagName)) return; e.preventDefault(); togglePause(); });
+// 空白鍵一律是播放／暫停（打字的時候除外）。按鈕點完就放掉焦點，不然空白鍵會再按一次那顆按鈕。
+document.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) b.blur(); });
+const typing = (el) => /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.type !== 'checkbox';
+document.addEventListener('keydown', (e) => { if (e.code !== 'Space' || typing(e.target)) return; e.preventDefault(); if (!e.repeat) togglePause(); });
+document.addEventListener('keyup', (e) => { if (e.code === 'Space' && !typing(e.target)) e.preventDefault(); });
 
 // ---------- 風格、排版、推近 ----------
 function drawThemes() {
   $('#themes').innerHTML = THEMES.map((t) => `<button class="sw ${themeId === t.id ? 'on' : ''}" data-t="${t.id}" title="${t.name}" style="background:${t.chip}"></button>`).join('') +
     `<button class="sw brand ${themeId === 'brand' ? 'on' : ''}" data-t="brand" title="點一下挑你的品牌色" style="background:linear-gradient(135deg,#05070d,${brandColor})">＋ 自訂品牌色<input type="color" value="${brandColor}"></button>`;
 }
-const pickTheme = (id) => { themeId = id; document.querySelectorAll('#themes .sw').forEach((b) => b.classList.toggle('on', b.dataset.t === id)); applyTheme(); changed(); };
+const pickTheme = (id) => { if (id !== themeId) snap(); themeId = id; document.querySelectorAll('#themes .sw').forEach((b) => b.classList.toggle('on', b.dataset.t === id)); applyTheme(); changed(); };
 $('#themes').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) pickTheme(b.dataset.t); });
 const pickBrand = (e) => { if (e.target.type !== 'color') return; brandColor = e.target.value; e.target.parentElement.style.background = `linear-gradient(135deg,#05070d,${brandColor})`; pickTheme('brand'); };
 $('#themes').addEventListener('input', pickBrand); $('#themes').addEventListener('change', pickBrand);
@@ -405,29 +454,51 @@ function drawSeg() {
   const scales = all.flatMap((a) => (a.scene.steps || []).filter((s) => s.do === 'zoom').map((s) => s.scale || 1.35));
   document.querySelectorAll('#zoom button').forEach((b) => b.classList.toggle('on', scales.length > 0 && scales.every((s) => s === Number(b.dataset.v))));
 }
-$('#layout').addEventListener('click', async (e) => { const b = e.target.closest('button'); if (!b) return; const at = current; stopAll(); board.layout = b.dataset.v; drawSeg(); await buildStage(); if (at >= 0) still(at); else play(null); changed(); });
+$('#layout').addEventListener('click', async (e) => { const b = e.target.closest('button'); if (!b) return; const at = current; stopAll(); snap(); board.layout = b.dataset.v; drawSeg(); await buildStage(); if (at >= 0) still(at); else play(null); changed(); });
 // 換動態之後，從目前這一段的前一段播起，馬上看得到轉場
-$('#motion').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; board.motion = b.dataset.v; S.motion(board.motion); drawSeg(); changed(); const on = all.map((a, i) => (a.on ? i : -1)).filter((i) => i >= 0); const at = on.indexOf(current); play(null, on[Math.max(0, Math.min(at < 0 ? 0 : at, on.length - 2))]); });
-$('#zoom').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; board._zoom = Number(b.dataset.v); for (const a of all) for (const s of a.scene.steps || []) if (s.do === 'zoom') s.scale = board._zoom; drawSeg(); changed(); const at = current >= 0 ? current : all.findIndex((a) => a.on); play(at); });
+$('#motion').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; snap(); board.motion = b.dataset.v; S.motion(board.motion); drawSeg(); changed(); const on = all.map((a, i) => (a.on ? i : -1)).filter((i) => i >= 0); const at = on.indexOf(current); play(null, on[Math.max(0, Math.min(at < 0 ? 0 : at, on.length - 2))]); });
+$('#zoom').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; snap(); board._zoom = Number(b.dataset.v); for (const a of all) for (const s of a.scene.steps || []) if (s.do === 'zoom') s.scale = board._zoom; drawSeg(); changed(); const at = current >= 0 ? current : all.findIndex((a) => a.on); play(at); });
 
 // ---------- 匯出、交給 AI、完成 ----------
 $('#export').onclick = async () => {
   const empty = all.findIndex((a) => a.on && !String(a.scene.caption || '').trim());
-  if (empty >= 0) { await seek(all[empty].scene._range[0] + 0.3); tip(`第 ${empty + 1} 段還沒有字幕，寫好才能匯出。`, true); const input = document.querySelector(`input[data-s="${empty}"][data-k="caption"]`); if (input) input.focus(); return; }
+  if (empty >= 0) { await seek(all[empty].scene._range[0] + 0.3); tip(`${nameOf(empty)}還沒有字幕，寫好才能匯出。`, true); const input = document.querySelector(`input[data-s="${empty}"][data-k="caption"]`); if (input) input.focus(); return; }
   stopAll(); clearTimeout(saveTimer);
-  $('#modal').classList.add('on'); $('#mtitle').textContent = '正在輸出影片…'; $('#mlog').style.display = 'block'; $('#mlog').textContent = ''; $('#mvideo').style.display = 'none'; $('#mpath').textContent = ''; $('#mclose').disabled = true;
+  $('#modal').classList.add('on'); $('#mtitle').textContent = '正在輸出影片…'; $('#mrun').style.display = 'block'; $('#merr').style.display = 'none'; $('#mlog').textContent = ''; $('#mvideo').style.display = 'none'; $('#mpath').textContent = ''; $('#mclose').disabled = true; $('#mcopy').style.display = $('#mreveal').style.display = 'none';
+  const bar = (p, text) => { $('#prog i').style.width = Math.round(p * 100) + '%'; $('#mstat').textContent = text; };
+  bar(0.03, '準備中…');
   await api('/api/export', { board: exportBoard() });
   for (;;) {
     await sleepRaw(700); const job = await api('/api/status');
-    $('#mlog').textContent = job.lines.join('\n'); $('#mlog').scrollTop = 1e6;
-    if (job.state === 'done') { $('#mtitle').textContent = '影片輸出完成'; $('#mlog').style.display = 'none'; const v = $('#mvideo'); v.src = '/out?' + Date.now(); v.style.display = 'block'; v.play().catch(() => {}); $('#mpath').textContent = '檔案位置：' + job.out + '　（回到對話跟 AI 說一聲「匯出好了」）'; break; }
-    if (job.state === 'error') { $('#mtitle').textContent = '輸出沒有成功'; $('#mlog').textContent = job.error; break; }
+    $('#mlog').textContent = job.lines.join('\n');
+    if (job.phase === 'render') { // 只挑使用者看得懂的進度出來，其餘收在「詳細紀錄」
+      const at = job.lines.map((l) => /場景 (\d+)\/(\d+)/.exec(l)).filter(Boolean).pop();
+      const tail = job.lines[job.lines.length - 1] || '';
+      if (at && !/編碼|總覽|輸出/.test(tail)) bar(0.1 + 0.7 * (Number(at[1]) - 1) / Number(at[2]), `正在處理第 ${at[1]} 段，共 ${at[2]} 段…`);
+      else if (at) bar(0.88, '快好了，正在存成影片檔…'); else bar(0.08, '準備畫面…');
+    }
+    if (job.state === 'done') { $('#mtitle').textContent = '影片輸出完成'; $('#mrun').style.display = 'none'; const v = $('#mvideo'); v.src = '/out?' + Date.now(); v.style.display = 'block'; v.play().catch(() => {}); $('#mpath').textContent = '檔案位置：' + job.out + '　（回到對話跟 AI 說一聲「匯出好了」）';
+      $('#mcopy').style.display = ''; $('#mcopy').textContent = '複製檔案位置'; $('#mcopy').onclick = async () => { try { await navigator.clipboard.writeText(job.out); $('#mcopy').textContent = '已複製'; } catch (err) { $('#mcopy').textContent = '複製不了，請手動選取上面的路徑'; } };
+      if (job.canReveal) { $('#mreveal').style.display = ''; $('#mreveal').onclick = () => api('/api/reveal', {}); }
+      break; }
+    if (job.state === 'error') { $('#mtitle').textContent = '輸出沒有成功'; $('#mrun').style.display = 'none'; $('#merr').style.display = 'block'; $('#merr').textContent = job.error; break; }
   }
   $('#mclose').disabled = false;
 };
 $('#mclose').onclick = () => { $('#mvideo').pause(); $('#modal').classList.remove('on'); };
-const bye = (text) => { document.body.innerHTML = `<div style="display:grid;place-items:center;height:100%;font-size:20px;color:#98a2b8">${text}</div>`; };
-$('#send').onclick = async () => { const text = $('#feedback').value.trim(); if (!text) { $('#feedback').focus(); return; } stopAll(); clearTimeout(saveTimer); await api('/api/feedback', { board: exportBoard(), text }); bye('修改意見已經存好。請關閉這個分頁，回到對話跟 AI 說一聲「我寫了修改意見」。'); };
+const bye = (text) => { document.body.innerHTML = `<div style="display:grid;place-items:center;height:100%;font-size:20px;color:#98a2b8;text-align:center"><div>${text}</div></div>`; };
+let sendArmed = false;
+$('#feedback').addEventListener('input', () => { sendArmed = false; $('#send').textContent = '請 AI 修改'; });
+$('#send').onclick = async () => {
+  const text = $('#feedback').value.trim();
+  if (!text) { $('#feedback').focus(); $('#feedback').placeholder = '先在這裡寫下想改什麼，再按「請 AI 修改」。例如：「第 2 段的字幕太生硬，改口語一點」'; return; }
+  if (!sendArmed) { sendArmed = true; $('#send').textContent = '確定送出（這一頁會關閉）'; return; } // 送出後頁面就關了，先讓使用者知道
+  stopAll(); clearTimeout(saveTimer);
+  // 連同「第幾段是哪一句」一起交給 AI，免得編號對不上
+  const scenes = all.filter((a) => a.on).map((a, n) => `第 ${n + 1} 段「${a.scene.caption}」`);
+  await api('/api/feedback', { board: exportBoard(), text, scenes });
+  bye(`修改意見已經交給 AI：<div style="margin:14px 0;padding:12px 16px;border:1px solid #2a3042;border-radius:10px;color:#eef1f8;max-width:720px">${esc(text)}</div>請關閉這個分頁，回到對話跟 AI 說一聲「我寫了修改意見」。`);
+};
 $('#done').onclick = async () => { stopAll(); clearTimeout(saveTimer); await api('/api/save', { board: exportBoard() }); await api('/api/close', {}); bye('可以關閉這個分頁了。回到對話跟 AI 說一聲。'); };
 
 await buildStage(); fit(); draw(); drawThemes(); drawSeg(); filmstrip();

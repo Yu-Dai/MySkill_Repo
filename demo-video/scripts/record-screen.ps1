@@ -236,6 +236,11 @@ public static int PressedKey() {
         [DemoVideo.Native]::GetCursorPos([ref]$point) | Out-Null
         $log.WriteLine("{`"type`":`"down`",`"t`":$(Now),`"x`":$($point.X),`"y`":$($point.Y)}")
       }
+      if ($wasDown -and -not $down) {
+        # Button released: lets editing tell a drag from a click.
+        [DemoVideo.Native]::GetCursorPos([ref]$point) | Out-Null
+        $log.WriteLine("{`"type`":`"up`",`"t`":$(Now),`"x`":$($point.X),`"y`":$($point.Y)}")
+      }
       $wasDown = $down
       $hot = (Test-Key $VK_CONTROL) -and (Test-Key $VK_MENU)
       $mark = Test-Key $VK_MARK

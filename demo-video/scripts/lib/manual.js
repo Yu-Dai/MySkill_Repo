@@ -214,7 +214,7 @@ function readEvents(file) {
     if (meta.pid && !alive(meta.pid)) throw new Blocked('錄影被中斷了：錄影程式已經不在，但沒有留下結束的記號。', '錄影程式是被強制關掉的（視窗被關掉，或啟動它的工具在指令結束時把它一起關了），這種情況影片檔是壞的。', `重新錄一次。${MANUAL_START}`, '不要拿這個不完整的檔案往下做。');
     throw new Blocked('錄影還沒結束。', '滑鼠紀錄裡還沒有結束的記號，影片檔這時候是不完整的。', `請使用者按 ${STOP_KEY} 結束錄影，等使用者說錄好了再執行一次。`, '不要拿還在錄的檔案往下做。');
   }
-  return { meta, end: end ? end.t : null, clicks: rows.filter((row) => row.type === 'down'), marks: rows.filter((row) => row.type === 'mark').map((row) => row.t), keys: rows.filter((row) => row.type === 'key'), moves: rows.filter((row) => row.type === 'move') };
+  return { meta, end: end ? end.t : null, clicks: rows.filter((row) => row.type === 'down'), ups: rows.filter((row) => row.type === 'up'), marks: rows.filter((row) => row.type === 'mark').map((row) => row.t), keys: rows.filter((row) => row.type === 'key'), moves: rows.filter((row) => row.type === 'move') };
 }
 
 /**
@@ -265,7 +265,7 @@ async function videoInfo(file, withMotion = false) {
  */
 function candidateCuts({ clicks, marks, motion, step, duration, actions }, max = 9) {
   const found = marks.map((t) => ({ t, weight: 1000 }));
-  const real = (actions || []).filter((a) => a.kind !== 'auto' || a.fill >= 0.3);
+  const real = (actions || []).filter((a) => a.kind !== 'auto' || a.fill >= 0.08); // 沒有輸入紀錄的大變化（多半是用滾輪捲動）也算一個操作
   if (real.length > 0) {
     // 有量到操作：切在每個操作開始前 1 秒（但不早於上一個操作靜下來），所以「原因」和「結果」一定在同一段
     // 畫面一直在動（影片、動畫）時等不到靜下來，所以只要離上一個操作夠久也可以切，但盡量切在畫面靜下來之後
@@ -307,14 +307,16 @@ async function post({ flags }) {
     // 紀錄的時鐘比影片早開始；有 end 時用「結束時間 − 影片長度」算出差多少
     const offset = (log.end != null ? info.duration - log.end : Number(log.meta.offset || 0)) + (flags.offset != null && flags.offset !== true ? Number(flags.offset) : 0); // --offset 是在自動對齊之外再手動平移
     const sx = info.width / region.width, sy = info.height / region.height;
-    clicks = log.clicks.map((c) => ({ t: c.t + offset, x: (c.x - region.x) * sx, y: (c.y - region.y) * sy })).filter((c) => c.t >= 0 && c.t <= info.duration && c.x >= 0 && c.y >= 0 && c.x <= info.width && c.y <= info.height);
+    // 按下後拖了一段才放開的是拖曳：記下放開的位置與時間
+    const dragOf = (c, next) => { const up = log.ups.find((u) => u.t > c.t && (!next || u.t <= next.t)); return up && up.t - c.t > 0.25 && Math.hypot(up.x - c.x, up.y - c.y) > 0.05 * region.width ? { t2: up.t + offset, x2: (up.x - region.x) * sx, y2: (up.y - region.y) * sy } : {}; };
+    clicks = log.clicks.map((c, i) => ({ t: c.t + offset, x: (c.x - region.x) * sx, y: (c.y - region.y) * sy, ...dragOf(c, log.clicks[i + 1]) })).filter((c) => c.t >= 0 && c.t <= info.duration && c.x >= 0 && c.y >= 0 && c.x <= info.width && c.y <= info.height);
     marks = log.marks.map((t) => t + offset).filter((t) => t > 0.5 && t < info.duration - 0.5);
     keys = log.keys.map((k) => ({ t: k.t + offset, ...(k.combo ? { combo: String(k.combo) } : {}) })).filter((k) => k.t >= 0 && k.t <= info.duration);
     moves = log.moves.map((m) => ({ t: m.t + offset, x: (m.x - region.x) * sx, y: (m.y - region.y) * sy }));
   }
   // 找出每個操作和它造成的畫面變化，據此排鏡頭與切點
   const size = { width: info.width, height: info.height };
-  const changes = actionsLib.changeMap(video, core.findFfmpeg().bin, moves, size);
+  const changes = actionsLib.changeMap(video, core.findFfmpeg().bin, moves, size, [...clicks, ...keys].map((e) => e.t));
   const actions = actionsLib.buildActions({ clicks, keys, changes, size, duration: info.duration });
   const camera = { cams: actionsLib.planCams(actions, size, info.duration), busy: actionsLib.busyOf(actions) };
   const dir = path.dirname(out);

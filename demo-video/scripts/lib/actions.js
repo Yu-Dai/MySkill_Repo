@@ -13,8 +13,9 @@ const round = (n) => Math.round(n * 100) / 100;
 /**
  * 每 0.2 秒比一次畫面，回傳每個時間點「有變的格子」。畫面切成 32x18 格。
  * moves 是滑鼠位置的紀錄（影片座標）：游標自己的移動不算畫面變化。
+ * inputTimes 是所有輸入事件的時間：用來找出「沒人操作時也一直在動」的區塊（即時圖表、影片、動畫），那些不算變化。
  */
-function changeMap(video, ffmpegBin, moves, size) {
+function changeMap(video, ffmpegBin, moves, size, inputTimes) {
   const run = spawnSync(ffmpegBin, ['-loglevel', 'error', '-i', video, '-vf', `fps=${FPS},scale=${GW}:${GH},format=gray`, '-f', 'rawvideo', '-'], { maxBuffer: 1 << 30 });
   if (run.status !== 0 || !run.stdout || run.stdout.length < GW * GH * 2) return [];
   const raw = run.stdout, count = Math.floor(raw.length / (GW * GH));
@@ -35,7 +36,23 @@ function changeMap(video, ffmpegBin, moves, size) {
     }
     if (cells.length) changes.push({ t, cells });
   }
-  return changes;
+  // 一直在動的區塊：在「前 2.5 秒沒有任何輸入」的時間裡，有四成以上的時候都在變的格子；旁邊偶爾跟著變的格子也算
+  const times = (inputTimes || []).slice().sort((a, b) => a - b);
+  const quiet = (t) => !times.some((x) => x > t - 2.5 && x < t + 0.3);
+  let quietTotal = 0; for (let i = 1; i < count; i++) if (quiet(i / FPS)) quietTotal++;
+  const seen = new Map();
+  for (const ch of changes) if (quiet(ch.t)) for (const c of ch.cells) { const k = c[0] + ',' + c[1]; seen.set(k, (seen.get(k) || 0) + 1); }
+  const ambient = new Set();
+  if (quietTotal >= 10) {
+    for (const [k, n] of seen) if (n >= Math.max(8, 0.4 * quietTotal)) ambient.add(k);
+    for (let pass = 0; pass < 2 && ambient.size; pass++) for (const [k, n] of seen) {
+      if (ambient.has(k) || n < Math.max(3, 0.1 * quietTotal)) continue;
+      const [c, r] = k.split(',').map(Number);
+      if ([[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]].some(([dx, dy]) => ambient.has((c + dx) + ',' + (r + dy)))) ambient.add(k);
+    }
+  }
+  if (!ambient.size) return changes;
+  return changes.map((ch) => ({ t: ch.t, cells: ch.cells.filter((c) => !ambient.has(c[0] + ',' + c[1])) })).filter((ch) => ch.cells.length);
 }
 
 /** 主要的變化區塊：相連的格子群，零星的小點不算。回傳 [x0, y0, x1, y1]（影片像素）或 null。 */
@@ -67,7 +84,7 @@ function buildActions({ clicks, keys, changes, size, duration }) {
     const last = inputs[inputs.length - 1];
     // 連續打字（間隔不到 1.5 秒）併成一串；接在點擊後面就算同一個動作
     if (e.type === 'key' && !e.combo && last && last.kind !== 'hotkey' && e.t - last.end < 1.5) { last.end = e.t; last.keys = (last.keys || 0) + 1; continue; }
-    inputs.push(e.type === 'down' ? { kind: 'click', t: e.t, end: e.t, x: e.x, y: e.y } : e.combo ? { kind: 'hotkey', t: e.t, end: e.t, combo: e.combo } : { kind: 'type', t: e.t, end: e.t, keys: 1 });
+    inputs.push(e.type === 'down' ? { kind: 'click', t: e.t, end: e.t2 || e.t, x: e.x, y: e.y, ...(e.t2 ? { x2: e.x2, y2: e.y2 } : {}) } : e.combo ? { kind: 'hotkey', t: e.t, end: e.t, combo: e.combo } : { kind: 'type', t: e.t, end: e.t, keys: 1 });
   }
   const used = new Set(), actions = [];
   inputs.forEach((input, n) => {
@@ -93,6 +110,14 @@ function buildActions({ clicks, keys, changes, size, duration }) {
     run.to = ch.t; run.cells = run.cells.concat(ch.cells);
   });
   flush();
+  actions.sort((a, b) => a.t - b.t);
+  // 點了之後過幾秒才出現、又在點擊附近的變化（沒有進度顯示的等待）：算這次點擊的結果
+  for (let i = 0; i + 1 < actions.length; i++) {
+    const a = actions[i], b = actions[i + 1];
+    if (a.kind !== 'click' || a.box || b.kind !== 'auto' || !b.box || b.fill >= 0.45 || b.t - a.end > 8) continue;
+    if (Math.hypot((b.box[0] + b.box[2]) / 2 - a.x, (b.box[1] + b.box[3]) / 2 - a.y) > 0.25 * size.width) continue;
+    a.box = b.box; a.fill = b.fill; a.settle = b.settle; a.late = b.t - a.end; actions.splice(i + 1, 1);
+  }
   return actions.sort((a, b) => a.t - b.t).map((a) => ({ ...a, t: round(Math.max(0, a.t)), end: round(a.end), settle: round(Math.min(duration, a.settle)), fill: Math.round(a.fill * 1000) / 1000 }));
 }
 
@@ -116,10 +141,15 @@ function planCams(actions, size, duration) {
       const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
       if (a.fill < 0.008 || !lastClick || a.t - lastClick.t > 8 || Math.hypot(cx - lastClick.x, cy - lastClick.y) > 0.2 * size.width) continue;
     }
+    if (a.x2 != null) { x0 = Math.min(x0, a.x2 - 0.05 * size.width); x1 = Math.max(x1, a.x2 + 0.05 * size.width); y0 = Math.min(y0, a.y2 - 0.06 * size.height); y1 = Math.max(y1, a.y2 + 0.06 * size.height); } // 拖曳：起點和終點都要在畫面裡
     if (a.x != null) { x0 = Math.min(x0, a.x - 0.05 * size.width); x1 = Math.max(x1, a.x + 0.05 * size.width); y0 = Math.min(y0, a.y - 0.06 * size.height); y1 = Math.max(y1, a.y + 0.06 * size.height); }
-    const fit = 0.9 * Math.min(size.width / (x1 - x0), size.height / (y1 - y0));
+    let fit = 0.9 * Math.min(size.width / (x1 - x0), size.height / (y1 - y0)), from = a.t - LEAD;
+    if (fit < 1.15 && a.box && a.x != null) {
+      // 點擊和結果離得遠，框不進同一個鏡頭：點的那一下用全景，點完把鏡頭帶到結果
+      [x0, y0, x1, y1] = a.box; fit = 0.9 * Math.min(size.width / (x1 - x0), size.height / (y1 - y0)); from = a.end + 0.3;
+    }
     if (fit < 1.15) continue; // 範圍太大，推近也沒差
-    const cam = { from: round(Math.max(0, a.t - LEAD)), to: round(Math.min(duration, Math.max(a.end, a.settle) + STAY)), x: Math.round((x0 + x1) / 2), y: Math.round((y0 + y1) / 2), scale: round(Math.min(1.8, Math.max(1.2, fit))) };
+    const cam = { from: round(Math.max(0, from)), to: round(Math.min(duration, Math.max(a.end, a.settle) + STAY)), x: Math.round((x0 + x1) / 2), y: Math.round((y0 + y1) / 2), scale: round(Math.min(1.8, Math.max(1.2, fit))) };
     const prev = cams[cams.length - 1];
     if (prev && cam.from - prev.to < 3 && Math.hypot(cam.x - prev.x, cam.y - prev.y) < 0.12 * size.width) { prev.to = cam.to; continue; } // 位置差不多、隔沒多久：併成一次，中間不拉遠
     if (prev && cam.from - prev.to < 0.6) { // 兩次推近接在一起：前一個讓位
@@ -144,6 +174,7 @@ function maybeCams(actions, cams, size, duration) {
     if (fit < 1.15) continue;
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
     const where = (cx < size.width / 3 ? '左' : cx > size.width * 2 / 3 ? '右' : '') + (cy < size.height / 3 ? '上' : cy > size.height * 2 / 3 ? '下' : '');
+    if (list.some((m) => a.t - m.t < 10 && Math.abs(m.cam.x - cx) < 0.08 * size.width && Math.abs(m.cam.y - cy) < 0.08 * size.height)) continue; // 同一塊地方出現後又消失：只問出現的那一次
     list.push({ t: a.t, settle: a.settle, fill: a.fill, where: where ? `畫面的${where}${where.length === 1 ? '邊' : '角'}` : '畫面中間', cam: { from: round(Math.max(0, a.t - 0.5)), to: round(Math.min(duration, a.settle + 2)), x: Math.round(cx), y: Math.round(cy), scale: round(Math.min(1.8, Math.max(1.2, fit))) } });
   }
   return list.sort((a, b) => b.fill - a.fill).slice(0, 4).sort((a, b) => a.t - b.t);
@@ -155,7 +186,8 @@ const busyOf = (actions) => actions.filter((a) => a.kind !== 'auto' || a.fill >=
 /** 給模型看的一行說明。 */
 function describe(a, size) {
   const where = a.box ? (a.fill >= 0.45 ? '幾乎整個畫面都變了' : `畫面有一塊變了（佔整個畫面約 ${Math.max(1, Math.round(a.fill * 100))}%）`) : '畫面沒有變化';
-  const what = a.kind === 'click' ? `點了一下滑鼠${a.keys ? `，接著打字（${a.keys} 個鍵）` : ''}` : a.kind === 'type' ? `打字（${a.keys} 個鍵）` : a.kind === 'hotkey' ? `按了快捷鍵 ${a.combo}` : '沒有人操作';
+  const what = a.kind === 'click' && a.x2 != null ? '按住滑鼠拖曳' : a.kind === 'click' ? `點了一下滑鼠${a.keys ? `，接著打字（${a.keys} 個鍵）` : ''}` : a.kind === 'type' ? `打字（${a.keys} 個鍵）` : a.kind === 'hotkey' ? `按了快捷鍵 ${a.combo}` : '沒有人操作';
+  if (a.late) return `${a.t.toFixed(1)} 秒：${what} → 過了 ${a.late.toFixed(1)} 秒，點擊附近有一塊變了`;
   return `${a.t.toFixed(1)} 秒：${what} → ${where}${a.box && a.settle - a.end > 2.5 ? `，過了 ${(a.settle - a.end).toFixed(1)} 秒才靜下來` : ''}`;
 }
 

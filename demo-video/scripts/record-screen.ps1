@@ -79,6 +79,14 @@ try {
 [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out RECT rect, int size);
 [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
 [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
+// First key that is held down, ignoring mouse buttons and modifier keys. 0 when none.
+public static int PressedKey() {
+  for (int k = 8; k <= 0xDE; k++) {
+    if (k == 0x10 || k == 0x11 || k == 0x12 || k == 0x5B || k == 0x5C || (k >= 0xA0 && k <= 0xA5)) continue;
+    if ((GetAsyncKeyState(k) & 0x8000) != 0) return k;
+  }
+  return 0;
+}
 [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
 [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
@@ -208,6 +216,17 @@ try {
   function Now() { return $clock.Elapsed.TotalSeconds.ToString("0.000", $inv) }
 
   $wasDown = $false; $wasMark = $false; $marks = 0
+  # Keyboard and pointer are logged so that editing can follow what the user did:
+  # a plain key press is logged as a time only (never which key, so typed text is not stored);
+  # a shortcut (with Ctrl, Alt or Win) is logged with its name. The pointer position is
+  # logged a few times a second while it moves.
+  $wasKey = 0; $lastX = -99999; $lastY = -99999; $nextMove = 0.0
+  function Key-Name([int]$k) {
+    if (($k -ge 0x30 -and $k -le 0x39) -or ($k -ge 0x41 -and $k -le 0x5A)) { return [string][char]$k }
+    if ($k -ge 0x70 -and $k -le 0x7B) { return "F" + ($k - 0x6F) }
+    switch ($k) { 0x0D { return "Enter" } 0x1B { return "Esc" } 0x20 { return "Space" } 0x09 { return "Tab" } 0x2E { return "Del" } 0x25 { return "Left" } 0x26 { return "Up" } 0x27 { return "Right" } 0x28 { return "Down" } }
+    return "Key"
+  }
   $point = New-Object DemoVideo.Native+POINT
   $stopAt = $null
   try {
@@ -220,6 +239,25 @@ try {
       $wasDown = $down
       $hot = (Test-Key $VK_CONTROL) -and (Test-Key $VK_MENU)
       $mark = Test-Key $VK_MARK
+      $key = [DemoVideo.Native]::PressedKey()
+      if ($key -ne 0 -and $key -ne $wasKey -and $key -ne $VK_MARK -and -not ($hot -and $key -eq $VK_F10)) {
+        $mods = @()
+        if (Test-Key $VK_CONTROL) { $mods += "Ctrl" }
+        if (Test-Key $VK_MENU) { $mods += "Alt" }
+        if ((Test-Key 0x5B) -or (Test-Key 0x5C)) { $mods += "Win" }
+        if ($mods.Count -gt 0) { $log.WriteLine("{`"type`":`"key`",`"t`":$(Now),`"combo`":`"$(($mods + (Key-Name $key)) -join '+')`"}") }
+        else { $log.WriteLine("{`"type`":`"key`",`"t`":$(Now)}") }
+      }
+      $wasKey = $key
+      $elapsed = $clock.Elapsed.TotalSeconds
+      if ($elapsed -ge $nextMove) {
+        $nextMove = $elapsed + 0.06
+        [DemoVideo.Native]::GetCursorPos([ref]$point) | Out-Null
+        if ([Math]::Abs($point.X - $lastX) + [Math]::Abs($point.Y - $lastY) -ge 4) {
+          $lastX = $point.X; $lastY = $point.Y
+          $log.WriteLine("{`"type`":`"move`",`"t`":$(Now),`"x`":$lastX,`"y`":$lastY}")
+        }
+      }
       if ($mark -and -not $wasMark) { $log.WriteLine("{`"type`":`"mark`",`"t`":$(Now)}"); $marks++; try { [Console]::Beep(880, 120) } catch { } }
       $wasMark = $mark
       if ($hot -and (Test-Key $VK_F10)) { $stopAt = Now; break }

@@ -13,6 +13,7 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const core = require('./core');
 const { footageSteps, rangeOf, timeLabel, round } = require('./steps');
+const actionsLib = require('./actions');
 const { Blocked } = core;
 
 const TODO_CAPTION = 'TODO';
@@ -83,7 +84,8 @@ function briefing(plan) {
     '',
     '【想知道細節再看】',
     `  - 只會錄到${where}，其他地方不會入鏡。`,
-    '  - 你點滑鼠的地方，影片會自動推近放大給觀眾看。',
+    '  - 你操作的地方（點擊、打字）和畫面跟著變的地方，影片會自動推近放大給觀眾看；之後在審片頁可以一個一個調整。',
+    '  - 錄影時會記下滑鼠的位置和你按鍵盤的時間，用來決定什麼時候放大；不會記你打了什麼字。',
     '  - 每個重點做完停 1 到 2 秒，字幕才有時間被看完。',
     '  - 做錯了、中途要等，都不用停：重做一次或等它跑完就好。多出來的部分錄完可以剪掉，等待的部分可以加速。',
     `  - 整個錄壞了想重來：按 ${STOP_KEY} 結束，跟我說「重錄」就好。`,
@@ -212,7 +214,7 @@ function readEvents(file) {
     if (meta.pid && !alive(meta.pid)) throw new Blocked('錄影被中斷了：錄影程式已經不在，但沒有留下結束的記號。', '錄影程式是被強制關掉的（視窗被關掉，或啟動它的工具在指令結束時把它一起關了），這種情況影片檔是壞的。', `重新錄一次。${MANUAL_START}`, '不要拿這個不完整的檔案往下做。');
     throw new Blocked('錄影還沒結束。', '滑鼠紀錄裡還沒有結束的記號，影片檔這時候是不完整的。', `請使用者按 ${STOP_KEY} 結束錄影，等使用者說錄好了再執行一次。`, '不要拿還在錄的檔案往下做。');
   }
-  return { meta, end: end ? end.t : null, clicks: rows.filter((row) => row.type === 'down'), marks: rows.filter((row) => row.type === 'mark').map((row) => row.t) };
+  return { meta, end: end ? end.t : null, clicks: rows.filter((row) => row.type === 'down'), marks: rows.filter((row) => row.type === 'mark').map((row) => row.t), keys: rows.filter((row) => row.type === 'key'), moves: rows.filter((row) => row.type === 'move') };
 }
 
 /**
@@ -261,8 +263,22 @@ async function videoInfo(file, withMotion = false) {
  * 可能是「換了一件事」的時間點：使用者按的換場鍵、兩次點擊之間的停頓、畫面靜止一陣子之後又開始變化。
  * 彼此至少隔 2 秒，最多 max 個，優先留停頓最久的。
  */
-function candidateCuts({ clicks, marks, motion, step, duration }, max = 9) {
+function candidateCuts({ clicks, marks, motion, step, duration, actions }, max = 9) {
   const found = marks.map((t) => ({ t, weight: 1000 }));
+  const real = (actions || []).filter((a) => a.kind !== 'auto' || a.fill >= 0.3);
+  if (real.length > 0) {
+    // 有量到操作：切在每個操作開始前 1 秒（但不早於上一個操作靜下來），所以「原因」和「結果」一定在同一段
+    // 畫面一直在動（影片、動畫）時等不到靜下來，所以只要離上一個操作夠久也可以切，但盡量切在畫面靜下來之後
+    let quietFrom = 0, inputEnd = -9;
+    for (const a of real) {
+      const gap = a.t - Math.max(0, inputEnd);
+      if (gap >= 2) found.push({ t: Math.max(a.t - 1.0, Math.min(quietFrom + 0.4, a.t - 0.4)), weight: gap + (a.fill >= 0.45 ? 20 : 0) });
+      inputEnd = Math.max(inputEnd, a.end); quietFrom = Math.max(quietFrom, Math.max(a.end, a.settle) + 0.5);
+    }
+    const picked = [];
+    for (const c of found.filter((c) => c.t > 1.2 && c.t < duration - 1.5).sort((a, b) => b.weight - a.weight)) if (picked.length < max && picked.every((p) => Math.abs(p.t - c.t) >= 2)) picked.push(c);
+    return picked.map((c) => round(c.t)).sort((a, b) => a - b);
+  }
   for (let i = 1; i < clicks.length; i++) { const gap = clicks[i].t - clicks[i - 1].t; if (gap >= 2) found.push({ t: clicks[i].t - 1, weight: gap }); }
   if (clicks.length > 0 && clicks[0].t >= 3) found.push({ t: clicks[0].t - 1, weight: clicks[0].t });
   const STILL = 0.35, SWITCH = 8; let quiet = 0; // SWITCH：整個畫面幾乎都換掉，通常是切到別的視窗或換頁
@@ -283,7 +299,7 @@ async function post({ flags }) {
   if (!fs.existsSync(video)) throw new Blocked(`找不到影片 ${video}。`, '後製要有錄影檔。', `確認路徑。如果剛才執行過 record 而且它說錄影已經開始，卻沒有這個檔案，表示錄影程式被關掉了：${MANUAL_START}`, '不要用別的影片代替。');
   if (fs.existsSync(eventsPathOf(video)) && !(flags.events && flags.events !== true)) readEvents(eventsPathOf(video)); // 還在錄就先擋下，不去讀寫到一半的影片
   const info = await videoInfo(video, true);
-  let clicks = [], marks = [];
+  let clicks = [], marks = [], keys = [], moves = [];
   const events = flags.events && flags.events !== true ? path.resolve(flags.events) : (fs.existsSync(eventsPathOf(video)) ? eventsPathOf(video) : null);
   if (events) {
     const log = readEvents(events);
@@ -293,7 +309,14 @@ async function post({ flags }) {
     const sx = info.width / region.width, sy = info.height / region.height;
     clicks = log.clicks.map((c) => ({ t: c.t + offset, x: (c.x - region.x) * sx, y: (c.y - region.y) * sy })).filter((c) => c.t >= 0 && c.t <= info.duration && c.x >= 0 && c.y >= 0 && c.x <= info.width && c.y <= info.height);
     marks = log.marks.map((t) => t + offset).filter((t) => t > 0.5 && t < info.duration - 0.5);
+    keys = log.keys.map((k) => ({ t: k.t + offset, ...(k.combo ? { combo: String(k.combo) } : {}) })).filter((k) => k.t >= 0 && k.t <= info.duration);
+    moves = log.moves.map((m) => ({ t: m.t + offset, x: (m.x - region.x) * sx, y: (m.y - region.y) * sy }));
   }
+  // 找出每個操作和它造成的畫面變化，據此排鏡頭與切點
+  const size = { width: info.width, height: info.height };
+  const changes = actionsLib.changeMap(video, core.findFfmpeg().bin, moves, size);
+  const actions = actionsLib.buildActions({ clicks, keys, changes, size, duration: info.duration });
+  const camera = { cams: actionsLib.planCams(actions, size, info.duration), busy: actionsLib.busyOf(actions) };
   const dir = path.dirname(out);
   const shots = out.replace(/\.[^.\\/]+$/, '') + '-frames';
   const plan = readPlan(video);
@@ -301,23 +324,31 @@ async function post({ flags }) {
   // 使用者按的換場鍵剛好把錄影分成他列的那幾個重點時，直接照他的分；
   // 其他情況（忘了按、少按多按、沒列重點）先切成小段，由你看圖決定哪幾段是同一個重點、哪幾段不要，再用 arrange 整理
   const matched = marks.length > 0 && (!points || points.length === marks.length + 1);
-  const bounds = [0, ...(matched ? marks : candidateCuts({ clicks, marks, motion: info.motion, step: info.step, duration: info.duration })), info.duration];
+  const bounds = [0, ...(matched ? marks : candidateCuts({ clicks, marks, motion: info.motion, step: info.step, duration: info.duration, actions })), info.duration];
   const scenes = [], sheets = [];
   for (let i = 0; i + 1 < bounds.length; i++) {
     const [start, end] = [bounds[i], bounds[i + 1]];
     const inScene = clicks.filter((c) => c.t >= start && c.t < end);
     const file = path.join(shots, `scene-${String(i + 1).padStart(2, '0')}.png`);
-    sheets.push({ file, columns: 1, width: 1280, cells: sceneTimes(start, end, inScene).map((t) => ({ t, label: `${matched ? '場景' : '小段'} ${i + 1}｜影片第 ${t.toFixed(1)} 秒` })) });
+    const acts = actions.filter((a) => a.t >= start && a.t < end && (a.kind !== 'auto' || a.fill >= 0.008));
+    sheets.push({ file, columns: 1, width: 1280, cells: sceneTimes(start, end, inScene, acts).map((t) => ({ t, label: `${matched ? '場景' : '小段'} ${i + 1}｜影片第 ${t.toFixed(1)} 秒` })) });
     // 欄位的順序就是填寫的順序：先看圖、寫下看到什麼，再決定它屬於哪個重點（或寫字幕）
-    const base = { source: 'footage', _frames: path.relative(dir, file).split(path.sep).join('/'), _time: timeLabel([start, end]), _range: [round(start), round(end)] };
+    const base = { source: 'footage', _frames: path.relative(dir, file).split(path.sep).join('/'), _time: timeLabel([start, end]), _range: [round(start), round(end)], _log: acts.length ? acts.map((a) => actionsLib.describe(a, size)) : ['這一段沒有操作，畫面也沒有明顯變化'] };
     scenes.push(matched
-      ? { ...base, ...(points ? { _point: points[i] } : {}), seen: TODO_SEEN, caption: TODO_CAPTION, sub: '', hold: 0.2, steps: footageSteps(start, end, clicks) }
-      : { ...base, seen: TODO_SEEN, part: 'TODO', hold: 0.2, steps: footageSteps(start, end, clicks) });
+      ? { ...base, ...(points ? { _point: points[i] } : {}), seen: TODO_SEEN, caption: TODO_CAPTION, sub: '', hold: 0.2, steps: footageSteps(start, end, clicks, camera) }
+      : { ...base, seen: TODO_SEEN, part: 'TODO', hold: 0.2, steps: footageSteps(start, end, clicks, camera) });
   }
-  await stills(video, sheets);
+  // 沒人操作、畫面卻自己變了的地方：各出一張「變化前、變化後」的圖，讓你決定要不要放大
+  const maybeSheets = [];
+  const maybe = actionsLib.maybeCams(actions, camera.cams, size, info.duration).map((m, i) => {
+    const file = path.join(shots, `maybe-${String(i + 1).padStart(2, '0')}.png`);
+    maybeSheets.push({ file, columns: 1, width: 1280, cells: [{ t: round(Math.max(0, m.t - 0.5)), label: `變化前｜影片第 ${Math.max(0, m.t - 0.5).toFixed(1)} 秒` }, { t: round(Math.min(info.duration - 0.1, m.settle + 0.5)), label: `變化後｜影片第 ${(m.settle + 0.5).toFixed(1)} 秒（變的地方在${m.where}）` }] });
+    return { _time: `${m.t.toFixed(1)} 秒`, _where: m.where, _frames: path.relative(dir, file).split(path.sep).join('/'), show: 'TODO', _cam: m.cam };
+  });
+  await stills(video, [...sheets, ...maybeSheets]);
   // 要在交付草稿時告訴使用者的事，check 會跟草稿表一起印出來
   const notes = [];
-  const board = { title: 'TODO', tagline: 'TODO', outro: '', ...(points ? { _points: points } : {}), _notes: notes, _duration: round(info.duration), _clicks: clicks.map((c) => ({ t: round(c.t), x: Math.round(c.x), y: Math.round(c.y) })), maxSeconds: Number(flags.max) || 60, layout: 'wide', sources: { footage: { video: path.relative(dir, video) || path.basename(video) } }, scenes };
+  const board = { title: 'TODO', tagline: 'TODO', outro: '', ...(points ? { _points: points } : {}), _notes: notes, _duration: round(info.duration), _clicks: clicks.map((c) => ({ t: round(c.t), x: Math.round(c.x), y: Math.round(c.y) })), _cams: camera.cams, _busy: camera.busy, ...(maybe.length ? { _maybe: maybe } : {}), maxSeconds: Number(flags.max) || 60, layout: 'wide', sources: { footage: { video: path.relative(dir, video) || path.basename(video) } }, scenes };
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(out, JSON.stringify(board, null, 2) + '\n');
   const name = path.basename(out);
@@ -332,7 +363,8 @@ async function post({ flags }) {
     console.log(`每個小段的畫面：\n${sheets.map((sheet, i) => `  小段 ${i + 1}（${scenes[i]._time}）：${sheet.file}`).join('\n')}`);
     console.log(`下一步，一個小段一個小段做：\n  1. 打開那個小段的圖（由上到下是時間順序）。\n  2. 在草稿那個小段的 seen 寫下圖裡實際看到的事：是什麼軟體、使用者做了什麼、畫面出現什麼。要引用圖上看得到的文字。\n  3. 填 part（一個數字）：${points ? `這個小段在做使用者列的第幾個重點。\n${list}\n      0 = 和這些重點都無關：開場的準備、等待、做錯重來、找東西。填 0 的小段會被剪掉。` : '連續在做同一件事的小段填同一個數字，從 1 開始編；準備、等待、做錯重來這種不該放進影片的小段填 0（會被剪掉）。'}\n     一個重點做了好幾個小段時，這幾個小段都填同一個數字。只看 seen 決定，看不出來屬於哪個重點就填 0。\n  全部小段都填好之後，執行 node scripts/demo.js arrange ${name}（它會把同一個重點的小段併成一個場景）。這時候還不用寫字幕。`);
   }
-  if (clicks.length === 0) console.log('注意：沒有滑鼠紀錄，所以沒有自動推近。想強調某個位置時，照 references/storyboard.md 加 zoom。');
+  if (maybe.length) console.log(`另外，有 ${maybe.length} 個地方沒有人操作、畫面卻自己變了（寫在草稿最上面的 _maybe）。一個一個做：\n${maybe.map((m, i) => `  ${i + 1}. 打開 ${path.join(dir, m._frames)}（上面是變化前，下面是變化後；變的地方在${m._where}）`).join('\n')}\n  比較兩張圖。多出來的東西是觀眾該看清楚的結果（例如跳出通知、算出結果、出現新內容）→ 那一項的 show 填 "yes"，影片會放大那裡；只是時鐘、游標、動畫這種不重要的變化 → 填 "no"。看不出來就填 "no"。${matched ? `\n  填完之後執行 node scripts/demo.js arrange ${name}。` : ''}`);
+  if (clicks.length === 0 && keys.length === 0) console.log('注意：沒有滑鼠紀錄，所以沒有自動推近。想強調某個位置時，照 references/storyboard.md 加 zoom。');
 }
 
 // ---------- arrange：整理段落 ----------
@@ -349,9 +381,16 @@ async function arrange({ positional }) {
   try { board = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (err) { throw new Blocked(`分鏡表不是合法的 JSON：${err.message}`, '格式錯一個字就讀不了。', '修正上面指出的位置（常見原因：少逗號、多逗號、字串裡有沒跳脫的引號）。', '不要重新產生草稿來蓋掉已經寫好的內容。'); }
   const scenes = Array.isArray(board.scenes) ? board.scenes : [];
   const clicks = board._clicks || [], duration = board._duration, points = board._points || null;
-  const options = (scene) => ({ speed: scene._speed, zoom: board._zoom });
+  const options = (scene) => ({ speed: scene._speed, zoom: board._zoom, cams: board._cams, busy: board._busy });
   const problems = [];
   const grouping = scenes.some((scene) => 'part' in scene);
+  // _maybe：show 填 yes 的加進鏡頭，其他丟掉
+  if (Array.isArray(board._maybe)) {
+    const open = board._maybe.filter((m) => !/^(yes|no)$/i.test(String(m.show).trim()));
+    if (open.length) throw new Blocked(`最上面的 _maybe 還有 ${open.length} 項的 show 沒填（${open.map((m) => m._time).join('、')}）。`, '這些地方沒有人操作、畫面卻自己變了，要看圖才知道該不該放大給觀眾看。', '打開每一項的 _frames 那張圖，比較上下兩張：多出來的是觀眾該看清楚的結果就填 "yes"，否則填 "no"。填完重跑 arrange。', '不要沒看圖就全部填同一個答案。');
+    board._cams = [...(board._cams || []), ...board._maybe.filter((m) => /^yes$/i.test(String(m.show).trim()) && m._cam).map((m) => m._cam)].sort((a, b) => a.from - b.from);
+    delete board._maybe;
+  }
 
   if (grouping) {
     scenes.forEach((scene, i) => {
@@ -368,7 +407,7 @@ async function arrange({ positional }) {
     const kept = [], off = [];
     groups.forEach((group, index) => {
       const range = [group.items[0]._range[0], group.items[group.items.length - 1]._range[1]];
-      const merged = { source: group.items[0].source, _frames: group.items[0]._frames, _time: timeLabel(range), _range: range, ...(points && group.part > 0 ? { _point: points[group.part - 1] } : {}), seen: group.items.map((item) => String(item.seen).trim()).join(' '), caption: group.part > 0 ? TODO_CAPTION : '', sub: '', hold: group.items[0].hold == null ? 0.2 : group.items[0].hold, steps: footageSteps(range[0], range[1], clicks, { zoom: board._zoom }) };
+      const merged = { source: group.items[0].source, _frames: group.items[0]._frames, _time: timeLabel(range), _range: range, ...(points && group.part > 0 ? { _point: points[group.part - 1] } : {}), seen: group.items.map((item) => String(item.seen).trim()).join(' '), caption: group.part > 0 ? TODO_CAPTION : '', sub: '', hold: group.items[0].hold == null ? 0.2 : group.items[0].hold, steps: footageSteps(range[0], range[1], clicks, { zoom: board._zoom, cams: board._cams, busy: board._busy }) };
       if (group.part > 0) kept.push(merged); else off.push({ index, scene: merged });
     });
     board.scenes = kept; if (off.length) board._off = off; else delete board._off;
@@ -450,11 +489,12 @@ async function stills(video, sheets) {
 }
 
 /** 一個場景挑三個時間點，彼此至少隔 0.8 秒：第一次點擊之後、最後一次點擊之後、場景快結束時。沒有點擊就平均取。 */
-function sceneTimes(start, end, clicks) {
+function sceneTimes(start, end, clicks, acts) {
   const last = end - Math.min(0.3, (end - start) / 4);
-  const wanted = clicks.length > 0 ? [clicks[0].t + 0.8, clicks[clicks.length - 1].t + 1.2, last] : [0.2, 0.55, 0.9].map((f) => start + (end - start) * f);
+  const around = (acts || []).slice(0, 3).flatMap((a) => [a.t - 0.4, Math.max(a.end, a.settle) + 0.4]);
+  const wanted = around.length > 0 ? [...around, last] : clicks.length > 0 ? [clicks[0].t + 0.8, clicks[clicks.length - 1].t + 1.2, last] : [0.2, 0.55, 0.9].map((f) => start + (end - start) * f);
   const picked = [];
-  for (const t of wanted.map((t) => Math.min(last, Math.max(start, t))).sort((a, b) => a - b)) if (picked.length === 0 || t - picked[picked.length - 1] >= 0.8) picked.push(Math.round(t * 10) / 10);
+  for (const t of wanted.map((t) => Math.min(last, Math.max(start, t))).sort((a, b) => a - b)) if (picked.length === 0 || t - picked[picked.length - 1] >= 0.6) picked.push(Math.round(t * 10) / 10);
   if (picked.length < 2 && end - start > 2) picked.unshift(Math.round((start + (end - start) * 0.15) * 10) / 10);
   return picked;
 }

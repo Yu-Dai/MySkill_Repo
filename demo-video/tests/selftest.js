@@ -18,9 +18,25 @@ const demo = path.join(root, 'scripts', 'demo.js');
 const out = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-video-selftest-'));
 const results = [];
 
+const maybeSeen = [];
 function run(...args) {
   const done = spawnSync(process.execPath, [demo, ...args], { encoding: 'utf8' });
-  return { ok: done.status === 0, text: (done.stdout || '') + (done.stderr || '') };
+  const result = { ok: done.status === 0, text: (done.stdout || '') + (done.stderr || '') };
+  // post 列出「沒人操作、畫面自己變了」的地方時，先確認不回答會被擋下，再一律回答 no，後面的測試才走得下去
+  const out = args[0] === 'post' && result.ok ? (args.find((a) => a.startsWith('--out=')) || '').slice(6) : '';
+  if (out && fs.existsSync(out)) {
+    const board = JSON.parse(fs.readFileSync(out, 'utf8'));
+    if (Array.isArray(board._maybe) && board._maybe.length) {
+      const blocked = spawnSync(process.execPath, [demo, 'arrange', out], { encoding: 'utf8' });
+      const framesOk = board._maybe.every((m) => m.show === 'TODO' && m._cam && fs.existsSync(path.join(path.dirname(out), m._frames)));
+      board._maybe.forEach((m) => { m.show = 'no'; });
+      fs.writeFileSync(out, JSON.stringify(board, null, 2));
+      let cleared = true;
+      if (!board.scenes.some((scene) => 'part' in scene)) { const again = spawnSync(process.execPath, [demo, 'arrange', out], { encoding: 'utf8' }); cleared = again.status === 0 && !JSON.parse(fs.readFileSync(out, 'utf8'))._maybe; }
+      maybeSeen.push(result.text.includes('_maybe') && framesOk && blocked.status !== 0 && (blocked.stdout + blocked.stderr).includes('show') && cleared);
+    }
+  }
+  return result;
 }
 function record(name, ok, detail) { results.push({ name, ok }); console.log(`${ok ? '通過' : '失敗'}  ${name}${detail ? '\n      ' + String(detail).trim().split('\n').slice(-6).join('\n      ') : ''}`); }
 const jsonl = (file, rows) => fs.writeFileSync(file, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
@@ -68,8 +84,22 @@ const jsonl = (file, rows) => fs.writeFileSync(file, rows.map((row) => JSON.stri
   const before = board && board.scenes[0].steps[tapAt - 1];
   const taps = board ? board.scenes[0].steps.filter((s) => s.do === 'tap').length : 0; // 點在別的螢幕上的那一下不該算進來
   const sheetsOk = board && board.scenes.every((scene) => scene.seen === 'TODO' && fs.existsSync(path.join(out, scene._frames)));
-  const aligned = !!zoom && zoom.at[0] === 480 && zoom.at[1] === 360 && before && Math.abs(before.to - 4.0) < 0.05 && board.scenes.length === 2 && taps === 1 && sheetsOk && board.scenes[1]._point === '標記完成';
+  const tap = board && board.scenes[0].steps[tapAt];
+  const aligned = !!tap && tap.at[0] === 480 && tap.at[1] === 360 && before && Math.abs(before.to - 4.0) < 0.05 && board.scenes.length === 2 && taps === 1 && sheetsOk && board.scenes[1]._point === '標記完成';
   record('post：只算錄到的那個螢幕上的點擊，換算位置與時間，每個場景輸出一張圖', step.ok && aligned, step.ok && aligned ? '' : step.text + JSON.stringify(board && board.scenes[0].steps));
+
+  const cams = board && board._cams;
+  record('post：量出每個操作造成的畫面變化，寫出鏡頭（_cams）與每個場景的操作紀錄（_log）', !!board && Array.isArray(cams) && cams.every((c) => c.to > c.from && c.scale >= 1.1) && Array.isArray(board._busy) && board.scenes.every((scene) => Array.isArray(scene._log) && scene._log.length > 0), JSON.stringify(cams));
+  {
+    // 鏡頭排程：打字期間不拉遠、兩次放大接得近時直接移過去、放大結束才拉遠、沒事的空檔快轉
+    const { footageSteps } = require(path.join(root, 'scripts', 'lib', 'steps.js'));
+    const steps = footageSteps(0, 30, [{ t: 5, x: 100, y: 100 }], { cams: [{ from: 4.2, to: 12, x: 120, y: 110, scale: 1.6 }, { from: 12.5, to: 15, x: 900, y: 500, scale: 1.3 }], busy: [[4.7, 10.5], [12.2, 13.5]] });
+    const kinds = steps.map((s) => s.do), z1 = kinds.indexOf('zoom'), z2 = kinds.lastIndexOf('zoom'), un = kinds.indexOf('unzoom'), tapAt = kinds.indexOf('tap');
+    const typing = steps.filter((s) => s.do === 'play' && s.from >= 4.7 && s.to <= 10.5);
+    const ok = z1 >= 0 && z1 < tapAt && z2 > tapAt && un > z2 && kinds.filter((k) => k === 'unzoom').length === 1 && typing.every((s) => !s.rate) && steps.some((s) => s.do === 'play' && s.rate > 1 && s.from >= 15) && steps[z1].scale === 1.6 && steps[z2].at[0] === 900;
+    record('鏡頭排程：照 _cams 推近與拉遠，忙的時候不快轉', ok, ok ? '' : JSON.stringify(steps));
+  }
+  if (maybeSeen.length) record('post：沒人操作卻自己變的地方列成 _maybe，沒回答時 arrange 擋下，回答後收掉', maybeSeen.every(Boolean), JSON.stringify(maybeSeen));
 
   step = run('frames', `--video=${footage}`, '--every=4', `--out=${path.join(out, 'frames.png')}`);
   record('frames：影片抽格', step.ok && fs.existsSync(path.join(out, 'frames.png')), step.ok ? '' : step.text);

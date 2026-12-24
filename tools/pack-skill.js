@@ -5,14 +5,14 @@
  * 把一個 skill 資料夾打包成可以上傳的 ZIP：<輸出目錄>/<skill>.zip，裡面是 <skill>/SKILL.md…
  * 用法：node tools/pack-skill.js <skill> [<skill>…] [--out=dist]
  * 也可以雙擊 skill 資料夾裡的 pack.bat，它會替那個 skill 執行這支程式。
- * 只收 git 有追蹤的檔案，所以 config.json、執行環境、錄影檔這些被 .gitignore 排除的東西不會進去。
+ * 收 skill 資料夾裡的所有檔案，但照它的 .gitignore 排除，所以 config.json、執行環境、錄影檔不會進去。
+ * 不需要 git：從 GitHub 下載 ZIP 解開的資料夾也能用。
  * 只用 Node 內建模組；ZIP 是自己寫的最小實作（deflate，不支援超過 4 GB）。
  */
 
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
-const { execFileSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 const MAX_ZIP_BYTES = 100 * 1024 * 1024;
@@ -26,10 +26,6 @@ const EXCLUDE = {
 };
 
 class PackError extends Error {}
-
-function git(args) {
-  return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-}
 
 function skills() {
   return fs.readdirSync(ROOT, { withFileTypes: true })
@@ -59,13 +55,32 @@ function checkSkillFile(skill) {
   return fields.version;
 }
 
-/** @returns {{files: string[], untracked: string[]}} 路徑都相對於 skill 資料夾 */
+/**
+ * 讀 skill 資料夾的 .gitignore。只支援這裡用得到的寫法：檔名或路徑、* 萬用字元、結尾 / 表示資料夾。
+ * @returns {Array<{dirOnly: boolean, anchored: boolean, pattern: RegExp}>}
+ */
+function ignoreRules(skill) {
+  const file = path.join(ROOT, skill, '.gitignore');
+  if (!fs.existsSync(file)) return [];
+  const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  return lines.map(line => {
+    if (/^!|\*\*|[?[]/.test(line)) throw new PackError(`${skill}/.gitignore 的「${line}」是這支打包程式不支援的寫法，沒辦法確定哪些檔案該排除`);
+    const body = line.replace(/^\//, '').replace(/\/$/, '');
+    const pattern = new RegExp(`^${body.split('*').map(part => part.replace(/[.+^${}()|\\]/g, '\\$&')).join('[^/]*')}$`);
+    return { dirOnly: line.endsWith('/'), anchored: body.includes('/') || line.startsWith('/'), pattern };
+  });
+}
+
+/** @returns {string[]} 要放進 ZIP 的檔案，路徑相對於 skill 資料夾 */
 function listFiles(skill) {
-  const list = args => git(['ls-files', '-z', ...args, '--', skill]).split('\0').filter(Boolean).map(file => file.slice(skill.length + 1));
-  return {
-    files: list([]).filter(file => !excluded(skill, file)).sort(),
-    untracked: list(['--others', '--exclude-standard']).filter(file => !excluded(skill, file)),
-  };
+  const rules = ignoreRules(skill);
+  const ignored = (file, isDir) => rules.some(rule => (isDir || !rule.dirOnly) && rule.pattern.test(rule.anchored ? file : path.posix.basename(file)));
+  const walk = dir => fs.readdirSync(path.join(ROOT, skill, dir), { withFileTypes: true }).flatMap(entry => {
+    const file = dir ? `${dir}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) return ignored(file, true) || excluded(skill, `${file}/`) ? [] : walk(file);
+    return entry.isFile() && !ignored(file, false) && !excluded(skill, file) ? [file] : [];
+  });
+  return walk('').sort();
 }
 
 const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
@@ -132,19 +147,17 @@ function zip(entries) {
   return Buffer.concat([...locals, ...centrals, end]);
 }
 
-/** @returns {{zipFile: string, version: string, files: string[], flagged: string[], untracked: string[], bytes: number}} */
+/** @returns {{zipFile: string, version: string, files: string[], flagged: string[], bytes: number}} */
 function pack(skill, outDir) {
   if (!skills().includes(skill)) throw new PackError(`找不到 skill「${skill}」。可以打包的有：${skills().join('、')}`);
   const version = checkSkillFile(skill);
-  const { files, untracked } = listFiles(skill);
-  const missing = files.filter(file => !fs.existsSync(path.join(ROOT, skill, file)));
-  if (missing.length) throw new PackError(`這些檔案在版控裡，但資料夾裡找不到：${missing.join('、')}`);
+  const files = listFiles(skill);
   const data = zip(files.map(file => ({ name: `${skill}/${file}`, data: fs.readFileSync(path.join(ROOT, skill, file)) })));
   if (data.length > MAX_ZIP_BYTES) throw new PackError(`${skill}.zip 有 ${(data.length / 1048576).toFixed(1)} MB，超過上傳上限 100 MB`);
   fs.mkdirSync(outDir, { recursive: true });
   const zipFile = path.join(outDir, `${skill}.zip`);
   fs.writeFileSync(zipFile, data);
-  return { zipFile, version, files, flagged: files.filter(file => FLAGGED_EXT.test(file)), untracked, bytes: data.length };
+  return { zipFile, version, files, flagged: files.filter(file => FLAGGED_EXT.test(file)), bytes: data.length };
 }
 
 function main(argv) {
@@ -163,10 +176,6 @@ function main(argv) {
     if (result.flagged.length) {
       console.log(`[提醒] 有 ${result.flagged.length} 個檔案的副檔名會被審查標記，用途要寫在 SKILL.md：`);
       for (const file of result.flagged) console.log(`         ${file}`);
-    }
-    if (result.untracked.length) {
-      console.log(`[提醒] 有 ${result.untracked.length} 個檔案還沒加進版控，沒有放進 ZIP（要放就先 git add）：`);
-      for (const file of result.untracked) console.log(`         ${file}`);
     }
   }
 }

@@ -1,0 +1,16 @@
+node_modules/
+*.mp4
+*.webm
+*-sheet.png
+*.events.jsonl
+frames.png
+vendor/ffmpeg/ffmpeg.exe
+vendor/ffmpeg/*.part
+*.record.log
+demo-video-ffmpeg.log
+draft.json
+*.record.out.log
+draft-frames/
+*-frames/
+*.record.plan.json
+*.review.json

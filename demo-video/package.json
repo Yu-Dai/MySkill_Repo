@@ -1,0 +1,8 @@
+{
+  "name": "demo-video",
+  "version": "0.2.0",
+  "private": true,
+  "description": "把螢幕錄影做成產品展示影片",
+  "scripts": { "test": "node tests/selftest.js" },
+  "engines": { "node": ">=20" }
+}

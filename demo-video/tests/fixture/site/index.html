@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>範例：待辦清單</title>
+<style>
+  body { margin: 0; font: 16px/1.5 "Segoe UI", "Microsoft JhengHei", "Noto Sans TC", sans-serif; background: #f4f6fa; color: #1f2430; }
+  header { background: #1f2a4d; color: #fff; padding: 18px 28px; font-size: 20px; font-weight: 600; }
+  main { padding: 24px 28px; }
+  .add { display: flex; gap: 10px; }
+  input { flex: 1; padding: 10px 12px; font: inherit; border: 1px solid #c3c9d4; border-radius: 8px; }
+  button { padding: 10px 16px; font: inherit; border: 0; border-radius: 8px; background: #3b5bdb; color: #fff; cursor: pointer; }
+  button.tab { background: #e3e7ee; color: #1f2430; }
+  button.tab.on { background: #1f2a4d; color: #fff; }
+  .tabs { display: flex; gap: 8px; margin: 20px 0 12px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; align-items: center; gap: 12px; padding: 12px 14px; margin-bottom: 8px; background: #fff; border-radius: 10px; box-shadow: 0 1px 2px #0001; }
+  li.done span { text-decoration: line-through; color: #8a92a3; }
+  #stats { margin-top: 18px; padding: 14px; border-radius: 10px; background: #e7f5ff; }
+</style>
+</head>
+<body>
+<header>待辦清單</header>
+<main>
+  <div class="add"><input id="new-item" placeholder="要做什麼？"><button id="add">新增</button></div>
+  <div class="tabs">
+    <button class="tab on" id="tab-all">全部</button>
+    <button class="tab" id="tab-open">未完成</button>
+    <button class="tab" id="tab-done">已完成</button>
+  </div>
+  <ul id="list"></ul>
+  <div id="stats"></div>
+</main>
+<script>
+  const items = [{ text: '整理週報', done: true }, { text: '回覆客戶信件', done: false }];
+  let filter = 'all';
+  function draw() {
+    const list = document.getElementById('list');
+    list.innerHTML = '';
+    items.forEach((item, index) => {
+      if ((filter === 'open' && item.done) || (filter === 'done' && !item.done)) return;
+      const row = document.createElement('li');
+      row.className = item.done ? 'done' : '';
+      const box = document.createElement('input');
+      box.type = 'checkbox'; box.checked = item.done; box.style.flex = 'none';
+      box.addEventListener('change', () => { items[index].done = box.checked; draw(); });
+      const label = document.createElement('span');
+      label.textContent = item.text;
+      row.append(box, label);
+      list.appendChild(row);
+    });
+    const done = items.filter((item) => item.done).length;
+    document.getElementById('stats').textContent = `共 ${items.length} 項，已完成 ${done} 項`;
+    for (const name of ['all', 'open', 'done']) document.getElementById('tab-' + name).classList.toggle('on', filter === name);
+  }
+  function add() {
+    const input = document.getElementById('new-item');
+    if (!input.value.trim()) return;
+    items.push({ text: input.value.trim(), done: false });
+    input.value = '';
+    draw();
+  }
+  document.getElementById('add').addEventListener('click', add);
+  document.getElementById('new-item').addEventListener('keydown', (event) => { if (event.key === 'Enter') add(); });
+  for (const name of ['all', 'open', 'done']) document.getElementById('tab-' + name).addEventListener('click', () => { filter = name; draw(); });
+  draw();
+</script>
+</body>
+</html>

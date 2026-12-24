@@ -1,0 +1,38 @@
+{
+  "title": "待辦清單",
+  "tagline": "把事情記下來，然後做完",
+  "outro": "三個步驟，清清楚楚",
+  "maxSeconds": 20,
+  "output": "example-demo.mp4",
+  "serve": { "root": "site" },
+  "sources": {
+    "todo": { "page": "/index.html", "size": [640, 620] }
+  },
+  "scenes": [
+    {
+      "source": "todo",
+      "caption": "想到就記下來",
+      "sub": "輸入後按 Enter。",
+      "steps": [
+        { "do": "type", "target": "#new-item", "text": "準備展示影片", "enter": true },
+        { "do": "zoom", "target": "#list li >> nth=-1", "hold": 1 }
+      ]
+    },
+    {
+      "source": "todo",
+      "caption": "做完就勾掉",
+      "steps": [
+        { "do": "click", "target": "#list li >> nth=1 >> input" },
+        { "do": "zoom", "target": "#stats", "hold": 1 }
+      ]
+    },
+    {
+      "source": "todo",
+      "caption": "只看還沒做的",
+      "steps": [
+        { "do": "click", "target": "#tab-open" },
+        { "do": "wait", "seconds": 0.8 }
+      ]
+    }
+  ]
+}

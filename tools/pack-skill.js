@@ -4,6 +4,7 @@
 /**
  * 把一個 skill 資料夾打包成可以上傳的 ZIP：<輸出目錄>/<skill>.zip，裡面是 <skill>/SKILL.md…
  * 用法：node tools/pack-skill.js <skill> [<skill>…] [--out=dist]
+ * 也可以雙擊 skill 資料夾裡的 pack.bat，它會替那個 skill 執行這支程式。
  * 只收 git 有追蹤的檔案，所以 config.json、執行環境、錄影檔這些被 .gitignore 排除的東西不會進去。
  * 只用 Node 內建模組；ZIP 是自己寫的最小實作（deflate，不支援超過 4 GB）。
  */
@@ -19,7 +20,7 @@ const FLAGGED_EXT = /\.(exe|bat|cmd|ps1|sh|dll|so|jar)$/i;
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
 
 // 不放進 ZIP 的路徑（相對於 skill 資料夾）。結尾是 / 表示整個資料夾。
-const EXCLUDE_ALWAYS = ['.gitignore', '.gitattributes'];
+const EXCLUDE_ALWAYS = ['.gitignore', '.gitattributes', 'pack.bat'];
 const EXCLUDE = {
   'to-markdown': ['tests/'],
 };

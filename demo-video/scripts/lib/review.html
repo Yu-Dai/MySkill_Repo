@@ -55,6 +55,10 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;min-height:0}
 #aim.on{display:block}
 #aim i{position:absolute;border:2px dashed #fbbf24;border-radius:6px;box-shadow:0 0 0 4000px #0006;pointer-events:none}
 #ztools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
+#tlscroll{overflow-x:auto;overflow-y:hidden;flex:none;scrollbar-color:#3a4763 transparent}
+#tlin{display:flex;flex-direction:column;gap:10px;width:100%;min-width:100%}
+#tview{display:inline-flex;align-items:center;gap:6px;margin-left:auto}
+#tview button{padding:4px 10px}
 #head{position:absolute;top:0;bottom:0;width:2px;background:#ff5d5d;z-index:4;pointer-events:none;left:0}
 #tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 #tools button{padding:6px 11px;font-size:13px}
@@ -123,9 +127,9 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;min-height:0}
  <section id="left">
   <div id="notes"></div>
   <div id="view"><div id="fit"><iframe id="stage" src="about:blank"></iframe><div id="aim"><i></i></div></div></div>
-  <div id="tl"><canvas id="film"></canvas><div id="segs"></div><div id="head"></div></div>
-  <div id="zm"></div>
-  <div id="ztools"><span class="hint">放大</span><button id="zadd" title="在紅線的時間加一次放大">＋ 在紅線放大</button><span id="zsel" style="display:none;gap:8px;align-items:center"><span class="seg" id="zscale"><button data-v="1.3">小</button><button data-v="1.5">中</button><button data-v="1.8">大</button></span> <button id="zdel">✕ 不要這次放大</button></span><span class="hint" id="ztip">藍色橫條是畫面會放大的時間。點一條可以調整它。</span></div>
+  <div id="tlscroll"><div id="tlin"><div id="tl"><canvas id="film"></canvas><div id="segs"></div><div id="head"></div></div>
+  <div id="zm"></div></div></div>
+  <div id="ztools"><span class="hint">放大</span><button id="zadd" title="在紅線的時間加一次放大">＋ 在紅線放大</button><span id="zsel" style="display:none;gap:8px;align-items:center"><span class="seg" id="zscale"><button data-v="1.3">小</button><button data-v="1.5">中</button><button data-v="1.8">大</button></span> <button id="zdel">✕ 不要這次放大</button></span><span class="hint" id="ztip">藍色橫條是畫面會放大的時間。點一條可以調整它。</span><span id="tview"><span class="hint">時間軸</span><button id="tzo" title="把時間軸縮小（也可以按住 Ctrl 滾滑鼠滾輪）">－</button><span class="hint" id="tzv">1 倍</span><button id="tzi" title="把時間軸拉長，比較好調整細的地方（也可以按住 Ctrl 滾滑鼠滾輪）">＋</button><button id="cuts"></button></span></div>
   <div id="tools"><button id="pause" class="pri" title="也可以按空白鍵" style="min-width:92px">▶ 播放</button><button id="play" title="從片頭重新播一次">⏮ 回到開頭</button><span id="total"></span><span class="gap"></span>
    <button id="undo" title="Ctrl+Z" disabled>↶ 復原</button>
    <button id="split" title="在紅線的位置把這一段切成兩段">✂ 在紅線切開</button><button id="merge" title="和前一段合成一段">⇤ 併入前一段</button><button id="toggle">✕ 不要這段</button><span class="gap"></span>
@@ -302,7 +306,7 @@ function draw() {
     <input type="text" class="main" data-k="title" value="${esc(board.title)}" placeholder="產品名稱">
     <input type="text" data-k="tagline" value="${esc(board.tagline)}" placeholder="一句話標語（可以留空）">
     <input type="text" data-k="outro" value="${esc(board.outro)}" placeholder="片尾的一句話（留空就用標語）"></div>` +
-    all.map((a, i) => (a.on ? '' : `<div class="card cut off" data-i="${i}"><div class="top"><span>已剪掉　${esc(a.scene._time || '')}${a.scene.caption ? '　' + esc(a.scene.caption) : ''}</span><span class="spacer"></span><button class="mini" data-back="${i}">放回影片</button></div></div>`) || `<div class="card" data-i="${i}"><div class="top"><b>${nameOf(i)}</b><span>${esc(a.scene._time || '')}</span><span class="spacer"></span>
+    all.map((a, i) => (a.on || hideCut ? '' : `<div class="card cut off" data-i="${i}"><div class="top"><span>已剪掉　${esc(a.scene._time || '')}${a.scene.caption ? '　' + esc(a.scene.caption) : ''}</span><span class="spacer"></span><button class="mini" data-back="${i}">放回影片</button></div></div>`) || `<div class="card" data-i="${i}"><div class="top"><b>${nameOf(i)}</b><span>${esc(a.scene._time || '')}</span><span class="spacer"></span>
       <button class="mini" data-play="${i}">▶ 預覽</button><label class="tg"><input type="checkbox" data-on="${i}" checked>放進影片</label></div>
       <input type="text" class="main" data-s="${i}" data-k="caption" value="${esc(a.scene.caption)}" placeholder="主字幕">
       <div class="count" data-c="${i}"></div>
@@ -355,17 +359,25 @@ function drawTotal() {
   const n = Math.round(sec); $('#total').textContent = `成品約 ${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
 }
 // ---------- 時間軸：選段落、拖邊界、切開、合併、拿掉、加速 ----------
-const pct = (t) => (t / DUR * 100) + '%';
+// 時間 ↔ 時間軸上的位置（0–1）。隱藏剪掉的片段時，時間軸只排會進影片的段落
+let hideCut = false, tz = 1;
+const kept = () => all.filter((a) => a.on).map((a) => a.scene._range);
+function X(t) { if (!hideCut) return t / DUR; let acc = 0, total = 0; for (const [s, e] of kept()) { total += e - s; acc += Math.max(0, Math.min(t, e) - s); } return total ? acc / total : 0; }
+function T(x) { if (!hideCut) return x * DUR; const list = kept(); let left = x * list.reduce((sum, r) => sum + r[1] - r[0], 0); for (const [s, e] of list) { if (left <= e - s) return s + left; left -= e - s; } return list.length ? list[list.length - 1][1] : 0; }
+const pct = (t) => (X(t) * 100) + '%', wid = (a, b) => ((X(b) - X(a)) * 100) + '%';
 const segLabel = (i) => { const a = all[i]; return `${a.on ? Number(numberOf(i)) + '　' : ''}${esc(a.scene.caption) || (a.on ? '<i>還沒有字幕</i>' : '')}${a.on ? '' : '<i>已剪掉</i>'}${a.scene._speed > 1 ? `<i>${a.scene._speed} 倍速</i>` : ''}`; };
 function drawTimeline() {
-  $('#segs').innerHTML = all.map((a, i) => `<div class="sg ${a.on ? '' : 'off'}" data-i="${i}" style="left:${pct(a.scene._range[0])};width:${pct(a.scene._range[1] - a.scene._range[0])}">${segLabel(i)}</div>`).join('') +
-    all.slice(0, -1).map((a, i) => `<div class="hd" data-h="${i}" style="left:${pct(a.scene._range[1])}"></div>`).join('');
+  $('#segs').innerHTML = all.map((a, i) => (hideCut && !a.on ? '' : `<div class="sg ${a.on ? '' : 'off'}" data-i="${i}" style="left:${pct(a.scene._range[0])};width:${wid(a.scene._range[0], a.scene._range[1])}">${segLabel(i)}</div>`)).join('') +
+    all.slice(0, -1).map((a, i) => (hideCut && !(a.on && all[i + 1].on) ? '' : `<div class="hd" data-h="${i}" style="left:${pct(a.scene._range[1])}"></div>`)).join('');
+  const cut = all.filter((a) => !a.on).length;
+  $('#cuts').textContent = hideCut ? `顯示剪掉的片段（${cut} 段）` : '隱藏剪掉的片段'; $('#cuts').style.display = cut || hideCut ? '' : 'none';
+  if (hideCut) filmSoon();
 }
 // ---------- 放大軌道 ----------
 const ztip = (text) => { $('#ztip').textContent = text; };
 function drawZoom() {
   const cams = board._cams;
-  $('#zm').innerHTML = cams.map((c, i) => `<div class="zb ${i === zsel ? 'on' : ''}" data-z="${i}" style="left:${pct(c.from)};width:${pct(c.to - c.from)}">放大</div>`).join('');
+  $('#zm').innerHTML = cams.map((c, i) => `<div class="zb ${i === zsel ? 'on' : ''}" data-z="${i}" style="left:${pct(c.from)};width:${wid(c.from, c.to)}${hideCut && X(c.to) - X(c.from) < 1e-4 ? ';display:none' : ''}">放大</div>`).join('');
   const c = cams[zsel];
   $('#zsel').style.display = c ? 'inline-flex' : 'none';
   if (c) document.querySelectorAll('#zscale button').forEach((b) => b.classList.toggle('on', Math.abs(Number(b.dataset.v) - c.scale) < 0.11));
@@ -405,7 +417,7 @@ $('#zm').addEventListener('pointermove', (e) => {
   if (zdrag.mode === 'from') c.from = round(Math.min(zdrag.to - 0.6, Math.max(0, zdrag.from + d)));
   else if (zdrag.mode === 'to') c.to = round(Math.max(zdrag.from + 0.6, Math.min(DUR, zdrag.to + d)));
   else { const len = zdrag.to - zdrag.from, from = Math.min(DUR - len, Math.max(0, zdrag.from + d)); c.from = round(from); c.to = round(from + len); }
-  const bar = document.querySelector(`.zb[data-z="${zsel}"]`); if (bar) { bar.style.left = pct(c.from); bar.style.width = pct(c.to - c.from); }
+  const bar = document.querySelector(`.zb[data-z="${zsel}"]`); if (bar) { bar.style.left = pct(c.from); bar.style.width = wid(c.from, c.to); }
   S.show(sourceId, true); video.currentTime = zdrag.mode === 'to' ? c.to : c.from; ztip(`放大從第 ${c.from.toFixed(1)} 秒到第 ${c.to.toFixed(1)} 秒`);
 });
 const endZoomDrag = () => { if (!zdrag) return; const { c, moved } = zdrag; zdrag = null; if (moved) { camsChanged(); zsel = board._cams.indexOf(c); drawZoom(); } else pickCam(zsel); };
@@ -454,7 +466,7 @@ function togglePause() {
   if (active) { held = true; video.pause(); drawPause(); tip('暫停了。點時間軸可以移動紅線，再按「播放」就從紅線接著播。'); return; }
   go();
 }
-const timeOf = (e) => { const box = $('#tl').getBoundingClientRect(); return Math.min(DUR, Math.max(0, (e.clientX - box.left) / box.width * DUR)); };
+const timeOf = (e) => { const box = $('#tl').getBoundingClientRect(); return Math.min(DUR, Math.max(0, T(Math.min(1, Math.max(0, (e.clientX - box.left) / box.width))))); };
 let dragging = null;
 $('#tl').addEventListener('pointerdown', (e) => {
   const handle = e.target.closest('.hd');
@@ -467,7 +479,7 @@ $('#tl').addEventListener('pointermove', (e) => {
   const t = Math.min(right._range[1] - 0.5, Math.max(left._range[0] + 0.5, timeOf(e)));
   left._range[1] = right._range[0] = t;
   const [l, r] = [document.querySelector(`.sg[data-i="${dragging}"]`), document.querySelector(`.sg[data-i="${dragging + 1}"]`)];
-  l.style.width = pct(t - left._range[0]); r.style.left = pct(t); r.style.width = pct(right._range[1] - t);
+  l.style.width = wid(left._range[0], t); r.style.left = pct(t); r.style.width = wid(t, right._range[1]);
   document.querySelector(`.hd[data-h="${dragging}"]`).style.left = pct(t);
   S.show(sourceId, true); video.currentTime = t; tip(`邊界在第 ${t.toFixed(1)} 秒`);
 });
@@ -503,15 +515,34 @@ $('#toggle').onclick = () => {
   draw(); mark(current); changed(); tip(a.on ? (a.scene.caption ? '已經放回影片。' : '已經放回影片，請在右邊替它寫字幕。') : '這一段不會放進影片。');
 };
 $('#speed').addEventListener('click', (e) => { const b = e.target.closest('button'); const a = all[current]; if (!b || !a) return; snap(); a.scene._speed = Number(b.dataset.v); if (a.scene._speed === 1) delete a.scene._speed; regen(a); draw(); mark(current); changed(); if (a.on) play(current); });
-(function tick() { const head = $('#head'); if (!head) return; if (video && DUR) head.style.left = pct(Math.min(DUR, video.currentTime)); requestAnimationFrame(tick); })();
+(function tick() { const head = $('#head'); if (!head) return; if (video && DUR) { head.style.left = pct(Math.min(DUR, video.currentTime)); if (tz > 1 && active && !held) { const sc = $('#tlscroll'), x = X(video.currentTime) * sc.scrollWidth; if (x < sc.scrollLeft || x > sc.scrollLeft + sc.clientWidth - 30) sc.scrollLeft = Math.max(0, x - sc.clientWidth * 0.2); } } requestAnimationFrame(tick); })();
 /** 時間軸底下的縮圖：用另一個影片元素逐格取，不影響預覽。 */
+let filmRun = 0, filmTimer = null;
+const filmSoon = () => { clearTimeout(filmTimer); filmTimer = setTimeout(filmstrip, 350); };
+/** 時間軸放大或縮小。keep 是要留在原地的時間（預設是紅線）。 */
+function setTz(next, keep) {
+  next = Math.min(Math.max(1, Math.ceil(DUR / 4)), 32, Math.max(1, next)); if (next === tz) return;
+  const sc = $('#tlscroll'), t = keep == null ? (video ? video.currentTime : 0) : keep, at = X(t) * sc.scrollWidth - sc.scrollLeft;
+  tz = next; $('#tlin').style.width = tz * 100 + '%'; $('#tzv').textContent = tz + ' 倍';
+  sc.scrollLeft = Math.max(0, X(t) * sc.scrollWidth - (keep == null ? sc.clientWidth / 2 : at));
+  $('#tzo').disabled = tz <= 1; filmSoon();
+}
+$('#tzi').onclick = () => setTz(tz * 2); $('#tzo').onclick = () => setTz(tz / 2); $('#tzo').disabled = true;
+$('#tlscroll').addEventListener('wheel', (e) => { if (!e.ctrlKey) { if (tz > 1 && !e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); $('#tlscroll').scrollLeft += e.deltaY; } return; } e.preventDefault(); setTz(e.deltaY < 0 ? tz * 2 : tz / 2, timeOf(e)); }, { passive: false });
+$('#cuts').onclick = () => {
+  hideCut = !hideCut; if (hideCut && all[current] && !all[current].on) current = all.findIndex((a) => a.on);
+  draw(); mark(current); filmSoon();
+  tip(hideCut ? '剪掉的片段先藏起來了，時間軸只剩會進影片的段落。要放回某一段或調整剪掉的邊界，先按「顯示剪掉的片段」。' : '剪掉的片段顯示出來了（有斜線的就是）。');
+};
 async function filmstrip() {
+  const mine = ++filmRun;
   const canvas = $('#film'); const box = $('#tl').getBoundingClientRect();
-  canvas.width = Math.round(box.width); canvas.height = Math.round(box.height);
+  canvas.width = Math.min(16000, Math.round(box.width)); canvas.height = Math.round(box.height);
   const g = canvas.getContext('2d'); const w = Math.round(canvas.height * VW / VH), n = Math.ceil(canvas.width / w);
   for (let i = 0; i < n; i++) {
-    probe.currentTime = Math.min(DUR - 0.05, (i + 0.5) / n * DUR);
+    probe.currentTime = Math.min(DUR - 0.05, T((i + 0.5) / n));
     await new Promise((r) => { probe.onseeked = r; setTimeout(r, 1500); });
+    if (mine !== filmRun) return;
     g.drawImage(probe, i * w, 0, w, canvas.height);
   }
 }

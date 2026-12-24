@@ -163,6 +163,7 @@ public static int PressedKey() {
   [DemoVideo.Native]::GetMonitorInfo([DemoVideo.Native]::MonitorFromPoint($at, 2), [ref]$monitor) | Out-Null
   $area = $monitor.Monitor
   $recorded = "screen"
+  $follow = [IntPtr]::Zero
   if ($Target -eq "window") {
     $window = [DemoVideo.Native]::GetForegroundWindow()
     $rect = New-Object DemoVideo.Native+RECT
@@ -180,7 +181,9 @@ public static int PressedKey() {
       $area = $monitor.Monitor
       $rect.Left = [Math]::Max($rect.Left, $area.Left); $rect.Top = [Math]::Max($rect.Top, $area.Top)
       $rect.Right = [Math]::Min($rect.Right, $area.Right); $rect.Bottom = [Math]::Min($rect.Bottom, $area.Bottom)
-      if (($rect.Right - $rect.Left) -ge 320 -and ($rect.Bottom - $rect.Top) -ge 240) { $area = $rect; $recorded = "window" }
+      # Record the whole monitor the window is on and log where the window is over time;
+      # editing crops each moment to the window, so it can be moved or resized while recording.
+      if (($rect.Right - $rect.Left) -ge 320 -and ($rect.Bottom - $rect.Top) -ge 240) { $recorded = "window"; $follow = $window }
     }
   }
   $left = $area.Left; $top = $area.Top
@@ -216,6 +219,8 @@ public static int PressedKey() {
   function Now() { return $clock.Elapsed.TotalSeconds.ToString("0.000", $inv) }
 
   $wasDown = $false; $wasMark = $false; $marks = 0
+  $cur = New-Object DemoVideo.Native+RECT
+  $winL = -1; $winT = -1; $winR = -1; $winB = -1; $nextWin = 0.0
   # Keyboard and pointer are logged so that editing can follow what the user did:
   # a plain key press is logged as a time only (never which key, so typed text is not stored);
   # a shortcut (with Ctrl, Alt or Win) is logged with its name. The pointer position is
@@ -255,6 +260,16 @@ public static int PressedKey() {
       }
       $wasKey = $key
       $elapsed = $clock.Elapsed.TotalSeconds
+      if ($follow -ne [IntPtr]::Zero -and $elapsed -ge $nextWin) {
+        $nextWin = $elapsed + 0.15
+        $ok = $false
+        try { $ok = ([DemoVideo.Native]::DwmGetWindowAttribute($follow, 9, [ref]$cur, 16) -eq 0) } catch { $ok = $false }
+        if (-not $ok) { $ok = [DemoVideo.Native]::GetWindowRect($follow, [ref]$cur) }
+        if ($ok -and ($cur.Left -ne $winL -or $cur.Top -ne $winT -or $cur.Right -ne $winR -or $cur.Bottom -ne $winB)) {
+          $winL = $cur.Left; $winT = $cur.Top; $winR = $cur.Right; $winB = $cur.Bottom
+          $log.WriteLine("{`"type`":`"win`",`"t`":$(Now),`"x`":$winL,`"y`":$winT,`"w`":$($winR - $winL),`"h`":$($winB - $winT)}")
+        }
+      }
       if ($elapsed -ge $nextMove) {
         $nextMove = $elapsed + 0.06
         [DemoVideo.Native]::GetCursorPos([ref]$point) | Out-Null

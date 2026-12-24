@@ -83,7 +83,7 @@ function briefing(plan) {
     sheet,
     '',
     '【想知道細節再看】',
-    `  - 只會錄到${where}，其他地方不會入鏡。`,
+    `  - 只會錄到${where}，其他地方不會入鏡。${plan.window ? '錄影中途移動視窗或改變它的大小都沒關係，畫面會跟著那個視窗；但從別的視窗跳出來的東西（例如另一個程式的視窗）不會錄到。' : ''}`,
     '  - 你操作的地方（點擊、打字）和畫面跟著變的地方，影片會自動推近放大給觀眾看；之後在審片頁可以一個一個調整。',
     '  - 錄影時會記下滑鼠的位置和你按鍵盤的時間，用來決定什麼時候放大；不會記你打了什麼字。',
     '  - 每個重點做完停 1 到 2 秒，字幕才有時間被看完。',
@@ -214,7 +214,7 @@ function readEvents(file) {
     if (meta.pid && !alive(meta.pid)) throw new Blocked('錄影被中斷了：錄影程式已經不在，但沒有留下結束的記號。', '錄影程式是被強制關掉的（視窗被關掉，或啟動它的工具在指令結束時把它一起關了），這種情況影片檔是壞的。', `重新錄一次。${MANUAL_START}`, '不要拿這個不完整的檔案往下做。');
     throw new Blocked('錄影還沒結束。', '滑鼠紀錄裡還沒有結束的記號，影片檔這時候是不完整的。', `請使用者按 ${STOP_KEY} 結束錄影，等使用者說錄好了再執行一次。`, '不要拿還在錄的檔案往下做。');
   }
-  return { meta, end: end ? end.t : null, clicks: rows.filter((row) => row.type === 'down'), ups: rows.filter((row) => row.type === 'up'), marks: rows.filter((row) => row.type === 'mark').map((row) => row.t), keys: rows.filter((row) => row.type === 'key'), moves: rows.filter((row) => row.type === 'move') };
+  return { meta, end: end ? end.t : null, clicks: rows.filter((row) => row.type === 'down'), ups: rows.filter((row) => row.type === 'up'), marks: rows.filter((row) => row.type === 'mark').map((row) => row.t), wins: rows.filter((row) => row.type === 'win'), keys: rows.filter((row) => row.type === 'key'), moves: rows.filter((row) => row.type === 'move') };
 }
 
 /**
@@ -293,26 +293,81 @@ function candidateCuts({ clicks, marks, motion, step, duration, actions }, max =
   return picked.map((c) => round(c.t)).sort((a, b) => a - b);
 }
 
+/**
+ * 鎖定視窗錄影時，錄的是整個螢幕加上「視窗在哪裡」的紀錄（win）。
+ * 這裡把每個時間點裁成那個視窗、縮放到同一個大小，另存成 <檔名>.window.mp4，之後都用它。
+ * 回傳 { file, map(t, x, y) }：map 把原本影片上的座標換成新影片上的座標。沒有 win 紀錄時回傳 null。
+ */
+function windowVideo(raw, log, info, offset) {
+  const region = log.meta.region || { x: 0, y: 0, width: info.width, height: info.height };
+  const sx = info.width / region.width, sy = info.height / region.height, even = (n) => Math.max(2, Math.floor(n / 2) * 2);
+  const rects = [];
+  for (const win of log.wins) {
+    const x0 = Math.max(0, Math.round((win.x - region.x) * sx)), y0 = Math.max(0, Math.round((win.y - region.y) * sy));
+    const x1 = Math.min(info.width, Math.round((win.x + win.w - region.x) * sx)), y1 = Math.min(info.height, Math.round((win.y + win.h - region.y) * sy));
+    if (x1 - x0 < 160 || y1 - y0 < 120) continue; // 縮到最小或移出螢幕：沿用前一個位置
+    rects.push({ from: Math.max(0, win.t + offset), x: x0, y: y0, w: even(x1 - x0), h: even(y1 - y0) });
+  }
+  if (rects.length === 0) return null;
+  rects[0].from = 0;
+  let segs = rects.map((r, i) => ({ ...r, to: i + 1 < rects.length ? rects[i + 1].from : info.duration })).filter((s) => s.to > s.from);
+  // 拖動視窗的過程會留下一連串很短的位置：併到後面那個停下來的位置
+  const same = (a, b) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+  const tidy = (min) => { for (let i = 0; i < segs.length - 1;) { if (same(segs[i], segs[i + 1]) || segs[i].to - segs[i].from < min) { segs[i + 1].from = segs[i].from; segs.splice(i, 1); } else i++; } };
+  tidy(0.5);
+  for (let min = 1; segs.length > 12; min *= 2) tidy(min);
+  const big = segs.reduce((a, b) => (b.w * b.h > a.w * a.h ? b : a)), W = big.w, H = big.h;
+  const fitOf = (s) => { const k = Math.min(W / s.w, H / s.h); return { k, dx: (W - s.w * k) / 2, dy: (H - s.h * k) / 2 }; };
+  const map = (t, x, y) => { const s = segs.find((seg) => t < seg.to) || segs[segs.length - 1], f = fitOf(s); return [f.dx + (x - s.x) * f.k, f.dy + (y - s.y) * f.k]; };
+  const file = raw.replace(/\.[^.\\/]+$/, '') + '.window.mp4';
+  const stamp = JSON.stringify(segs);
+  const note = file + '.json';
+  if (!(fs.existsSync(file) && fs.existsSync(note) && fs.readFileSync(note, 'utf8') === stamp && fs.statSync(file).mtimeMs >= fs.statSync(raw).mtimeMs)) {
+    const ffmpeg = core.findFfmpeg();
+    if (!ffmpeg || !ffmpeg.h264) throw new Blocked('這段錄影要先裁成視窗的範圍，但找不到可以轉檔的 ffmpeg。', '鎖定視窗錄影時錄的是整個螢幕，後製要照視窗的位置裁切。', '確認 vendor 資料夾完整（執行 node scripts/demo.js doctor）。', '不要直接拿沒裁過的錄影往下做。');
+    console.error(`[demo-video] 照視窗的位置裁切錄影（視窗移動或改過大小 ${segs.length - 1} 次）：${path.basename(raw)}`);
+    const chain = (s) => `crop=${s.w}:${s.h}:${s.x}:${s.y},scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=0x101318,setsar=1`;
+    let graph = segs.length === 1 ? `[0:v]${chain(segs[0])}[out]` : `[0:v]split=${segs.length}${segs.map((s, i) => `[v${i}]`).join('')};${segs.map((s, i) => `[v${i}]${chain(s)}[s${i}]`).join(';')};`;
+    if (segs.length > 1) graph += segs.slice(1).map((s, i) => `[${i === 0 ? 's0' : 'o' + i}][s${i + 1}]overlay=enable='gte(t,${s.from.toFixed(3)})*lt(t,${s.to.toFixed(3)})'[${i + 2 === segs.length ? 'out' : 'o' + (i + 1)}]`).join(';');
+    const codec = ffmpeg.h264 === 'libx264' ? ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16'] : ['-c:v', 'libopenh264', '-b:v', '16M', '-g', '60', '-allow_skip_frames', '0'];
+    const run = spawnSync(ffmpeg.bin, ['-y', '-loglevel', 'error', '-i', raw, '-filter_complex', graph, '-map', '[out]', '-an', ...codec, '-pix_fmt', 'yuv420p', file], { encoding: 'utf8' });
+    if (run.status !== 0) throw new Blocked(`照視窗裁切錄影失敗：${(run.stderr || '').trim().split('\n').pop()}`, '鎖定視窗錄影時錄的是整個螢幕，後製要照視窗的位置裁切。', '確認錄影檔是完整的，再執行一次。', '不要直接拿沒裁過的錄影往下做。');
+    fs.writeFileSync(note, stamp);
+  }
+  return { file, map, width: W, height: H, moved: segs.length - 1 };
+}
+
 async function post({ flags }) {
-  const video = path.resolve(need(flags, 'video', '錄影.mp4'));
+  const raw = path.resolve(need(flags, 'video', '錄影.mp4'));
+  let video = raw;
   const out = path.resolve(need(flags, 'out', 'draft.json'));
   if (!fs.existsSync(video)) throw new Blocked(`找不到影片 ${video}。`, '後製要有錄影檔。', `確認路徑。如果剛才執行過 record 而且它說錄影已經開始，卻沒有這個檔案，表示錄影程式被關掉了：${MANUAL_START}`, '不要用別的影片代替。');
-  if (fs.existsSync(eventsPathOf(video)) && !(flags.events && flags.events !== true)) readEvents(eventsPathOf(video)); // 還在錄就先擋下，不去讀寫到一半的影片
+  if (fs.existsSync(eventsPathOf(raw)) && !(flags.events && flags.events !== true)) readEvents(eventsPathOf(raw)); // 還在錄就先擋下，不去讀寫到一半的影片
+  const events = flags.events && flags.events !== true ? path.resolve(flags.events) : (fs.existsSync(eventsPathOf(raw)) ? eventsPathOf(raw) : null);
+  // 鎖定視窗錄的：先照視窗的位置裁好，後面都用裁好的那一支
+  let cropped = null;
+  if (events) {
+    const log = readEvents(events);
+    if (log.wins.length) { const whole = await videoInfo(raw); cropped = windowVideo(raw, log, whole, log.end != null ? whole.duration - log.end : 0); if (cropped) { cropped.whole = whole; video = cropped.file; } }
+  }
   const info = await videoInfo(video, true);
   let clicks = [], marks = [], keys = [], moves = [];
-  const events = flags.events && flags.events !== true ? path.resolve(flags.events) : (fs.existsSync(eventsPathOf(video)) ? eventsPathOf(video) : null);
   if (events) {
     const log = readEvents(events);
     const region = log.meta.region || { x: 0, y: 0, width: log.meta.width || info.width, height: log.meta.height || info.height };
     // 紀錄的時鐘比影片早開始；有 end 時用「結束時間 − 影片長度」算出差多少
     const offset = (log.end != null ? info.duration - log.end : Number(log.meta.offset || 0)) + (flags.offset != null && flags.offset !== true ? Number(flags.offset) : 0); // --offset 是在自動對齊之外再手動平移
-    const sx = info.width / region.width, sy = info.height / region.height;
+    // 螢幕座標 → 影片座標。裁成視窗的錄影要再照那個時間點視窗的位置換算
+    const base = cropped ? cropped.whole : info;
+    const sx = base.width / region.width, sy = base.height / region.height;
+    const at = (t, x, y) => { const p = [(x - region.x) * sx, (y - region.y) * sy]; return cropped ? cropped.map(t, p[0], p[1]) : p; };
+    const xy = (t, x, y) => { const p = at(t, x, y); return { x: p[0], y: p[1] }; };
     // 按下後拖了一段才放開的是拖曳：記下放開的位置與時間
-    const dragOf = (c, next) => { const up = log.ups.find((u) => u.t > c.t && (!next || u.t <= next.t)); return up && up.t - c.t > 0.25 && Math.hypot(up.x - c.x, up.y - c.y) > 0.05 * region.width ? { t2: up.t + offset, x2: (up.x - region.x) * sx, y2: (up.y - region.y) * sy } : {}; };
-    clicks = log.clicks.map((c, i) => ({ t: c.t + offset, x: (c.x - region.x) * sx, y: (c.y - region.y) * sy, ...dragOf(c, log.clicks[i + 1]) })).filter((c) => c.t >= 0 && c.t <= info.duration && c.x >= 0 && c.y >= 0 && c.x <= info.width && c.y <= info.height);
+    const dragOf = (c, next) => { const up = log.ups.find((u) => u.t > c.t && (!next || u.t <= next.t)); return up && up.t - c.t > 0.25 && Math.hypot(up.x - c.x, up.y - c.y) > 0.05 * region.width ? { t2: up.t + offset, x2: at(up.t + offset, up.x, up.y)[0], y2: at(up.t + offset, up.x, up.y)[1] } : {}; };
+    clicks = log.clicks.map((c, i) => ({ t: c.t + offset, ...xy(c.t + offset, c.x, c.y), ...dragOf(c, log.clicks[i + 1]) })).filter((c) => c.t >= 0 && c.t <= info.duration && c.x >= 0 && c.y >= 0 && c.x <= info.width && c.y <= info.height);
     marks = log.marks.map((t) => t + offset).filter((t) => t > 0.5 && t < info.duration - 0.5);
     keys = log.keys.map((k) => ({ t: k.t + offset, ...(k.combo ? { combo: String(k.combo) } : {}) })).filter((k) => k.t >= 0 && k.t <= info.duration);
-    moves = log.moves.map((m) => ({ t: m.t + offset, x: (m.x - region.x) * sx, y: (m.y - region.y) * sy }));
+    moves = log.moves.map((m) => ({ t: m.t + offset, ...xy(m.t + offset, m.x, m.y) }));
   }
   // 找出每個操作和它造成的畫面變化，據此排鏡頭與切點
   const size = { width: info.width, height: info.height };
@@ -321,7 +376,7 @@ async function post({ flags }) {
   const camera = { cams: actionsLib.planCams(actions, size, info.duration), busy: actionsLib.busyOf(actions) };
   const dir = path.dirname(out);
   const shots = out.replace(/\.[^.\\/]+$/, '') + '-frames';
-  const plan = readPlan(video);
+  const plan = readPlan(raw);
   const points = plan && !(plan.points.length === 1 && plan.points[0] === '自由操作') ? plan.points : null;
   // 使用者按的換場鍵剛好把錄影分成他列的那幾個重點時，直接照他的分；
   // 其他情況（忘了按、少按多按、沒列重點）先切成小段，由你看圖決定哪幾段是同一個重點、哪幾段不要，再用 arrange 整理
@@ -354,6 +409,7 @@ async function post({ flags }) {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(out, JSON.stringify(board, null, 2) + '\n');
   const name = path.basename(out);
+  if (cropped) console.log(`這段是鎖定視窗錄的：已經照視窗的位置裁好，存成 ${cropped.file}（錄影中視窗移動或改過大小 ${cropped.moved} 次）。之後要看某幾秒的畫面，frames 指令的 --video 一樣寫原本的錄影檔就好。`);
   console.log(`影片 ${info.width}x${info.height}，${info.duration.toFixed(1)} 秒；點擊 ${clicks.length} 次，換場標記 ${marks.length} 個。`);
   if (matched) {
     console.log(`已寫出分鏡表草稿：${out}（${scenes.length} 個場景）`);
@@ -502,7 +558,8 @@ function sceneTimes(start, end, clicks, acts) {
 }
 
 async function frames({ flags }) {
-  const video = path.resolve(need(flags, 'video', '錄影.mp4'));
+  let video = path.resolve(need(flags, 'video', '錄影.mp4'));
+  { const cut = video.replace(/\.[^.\\/]+$/, '') + '.window.mp4'; if (fs.existsSync(cut)) video = cut; } // 鎖定視窗錄的：看的是裁成視窗之後的畫面，座標才和草稿一致
   const out = path.resolve(need(flags, 'out', 'frames.png'));
   const info = await videoInfo(video);
   let times;

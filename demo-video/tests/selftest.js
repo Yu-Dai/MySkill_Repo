@@ -101,6 +101,21 @@ const jsonl = (file, rows) => fs.writeFileSync(file, rows.map((row) => JSON.stri
   }
   if (maybeSeen.length) record('post：沒人操作卻自己變的地方列成 _maybe，沒回答時 arrange 擋下，回答後收掉', maybeSeen.every(Boolean), JSON.stringify(maybeSeen));
 
+  {
+    // 鎖定視窗錄的：錄的是整個螢幕加上視窗位置的紀錄，後製要裁成視窗，點擊的座標跟著換算
+    const dir = path.join(out, 'win'); fs.mkdirSync(dir, { recursive: true });
+    const clip = path.join(dir, 'w.mp4'); fs.copyFileSync(footage, clip);
+    jsonl(path.join(dir, 'w.events.jsonl'), [{ type: 'meta', tool: 'record-screen', target: 'window', region: { x: 0, y: 0, width: 2560, height: 1440 } },
+      { type: 'win', t: 1.0, x: 200, y: 100, w: 1200, h: 800 }, { type: 'down', t: 4.0, x: 800, y: 500 },
+      { type: 'win', t: 7.0, x: 0, y: 0, w: 2400, h: 1200 }, { type: 'down', t: 9.0, x: 1200, y: 600 }, { type: 'end', t: duration + 1 }]);
+    const made = run('post', `--video=${clip}`, `--out=${path.join(dir, 'd.json')}`, '--max=12');
+    let d = null; try { d = JSON.parse(fs.readFileSync(path.join(dir, 'd.json'), 'utf8')); } catch (err) { /* 下面會記為失敗 */ }
+    const c = d && d._clicks, near = (a, b) => Math.abs(a - b) <= 2;
+    // 影片是 1920x1080（螢幕的 0.75 倍）：視窗先是 900x600 在 (150,75)，後來是 1800x900 在 (0,0)；畫面統一成 1800x900，小的那段等比放大 1.5 倍、左右各留 225
+    const ok = made.ok && !!d && d.sources.footage.video === 'w.window.mp4' && fs.existsSync(path.join(dir, 'w.window.mp4')) && made.text.includes('1800x900') && c.length === 2 && near(c[0].x, 225 + (600 - 150) * 1.5) && near(c[0].y, (375 - 75) * 1.5) && near(c[1].x, 900) && near(c[1].y, 450);
+    record('post：鎖定視窗錄的影片照視窗的位置裁切，視窗中途變大也跟著，點擊座標跟著換算', ok, ok ? '' : made.text + JSON.stringify(c));
+  }
+
   step = run('frames', `--video=${footage}`, '--every=4', `--out=${path.join(out, 'frames.png')}`);
   record('frames：影片抽格', step.ok && fs.existsSync(path.join(out, 'frames.png')), step.ok ? '' : step.text);
 

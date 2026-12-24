@@ -134,7 +134,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;min-height:0}
    <button id="undo" title="Ctrl+Z" disabled>↶ 復原</button>
    <button id="split" title="在紅線的位置把這一段切成兩段">✂ 在紅線切開</button><button id="merge" title="和前一段合成一段">⇤ 併入前一段</button><button id="toggle">✕ 不要這段</button><span class="gap"></span>
    <span class="hint">這一段的速度</span><div class="seg" id="speed"><button data-v="1">正常</button><button data-v="2">2 倍</button><button data-v="4">4 倍</button></div>
-   <span class="hint" id="tip">點時間軸就從那裡播。想切開某一段：先按暫停（空白鍵），點到想切的位置，再按「在紅線切開」。</span></div>
+   <span class="hint" id="tip">點時間軸就從那裡播；按住時間軸左右拖，可以邊拖邊看畫面（鍵盤 ← → 一次移 0.1 秒）。找到位置後按「在紅線切開」。</span></div>
  </section>
  <aside id="right">
   <div id="cards"></div>
@@ -399,7 +399,7 @@ const camsChanged = () => { board._cams.sort((a, b) => a.from - b.from); all.for
 async function pickCam(i) {
   zsel = i; const c = board._cams[i]; if (!c) return drawZoom();
   await seek(Math.min(c.to - 0.1, c.from + 0.9)); drawZoom();
-  ztip('拖橫條改時間（拖兩端改開始和結束）；在上面的畫面點一下，改放大的位置。');
+  ztip('拖橫條改時間（拖兩端改開始和結束）；在上面的畫面點一下，改放大的位置。兩次放大相隔 4 秒內，鏡頭會直接平移過去，不會先縮小。');
 }
 let zdrag = null;
 $('#zm').addEventListener('pointerdown', (e) => {
@@ -470,10 +470,17 @@ const timeOf = (e) => { const box = $('#tl').getBoundingClientRect(); return Mat
 let dragging = null;
 $('#tl').addEventListener('pointerdown', (e) => {
   const handle = e.target.closest('.hd');
-  if (!handle) { const t = timeOf(e); if (held) seek(t); else playAt(t); return; } // 暫停中只移動紅線，其他時候從那裡接著播
+  if (!handle) { scrub = { x: e.clientX, t: timeOf(e), moved: false }; $('#tl').setPointerCapture(e.pointerId); return; } // 按住拖動：邊拖邊看畫面；只點一下：從那裡播（暫停中只移動紅線）
   stopAll(); snap(); dragging = Number(handle.dataset.h); handle.classList.add('drag'); handle.setPointerCapture(e.pointerId);
 });
+let scrub = null;
 $('#tl').addEventListener('pointermove', (e) => {
+  if (scrub) {
+    if (!scrub.moved) { if (Math.abs(e.clientX - scrub.x) < 4) return; scrub.moved = true; stopAll(); held = false; resetStage(); S.show(sourceId, true); }
+    scrub.t = timeOf(e); video.currentTime = Math.min(Math.max(0, scrub.t), DUR - 0.05);
+    tip(`紅線在錄影的第 ${scrub.t.toFixed(1)} 秒。放開後可以按「在紅線切開」，或用鍵盤的 ← → 一格一格微調。`);
+    return;
+  }
   if (dragging == null) return;
   const left = all[dragging].scene, right = all[dragging + 1].scene;
   const t = Math.min(right._range[1] - 0.5, Math.max(left._range[0] + 0.5, timeOf(e)));
@@ -483,7 +490,9 @@ $('#tl').addEventListener('pointermove', (e) => {
   document.querySelector(`.hd[data-h="${dragging}"]`).style.left = pct(t);
   S.show(sourceId, true); video.currentTime = t; tip(`邊界在第 ${t.toFixed(1)} 秒`);
 });
-const endDrag = () => { if (dragging == null) return; regen(all[dragging]); regen(all[dragging + 1]); const i = all[dragging].on || !all[dragging + 1].on ? dragging : dragging + 1; dragging = null; draw(); mark(i); changed(); tip('邊界改好了。'); };
+const endDrag = () => {
+  if (scrub) { const s = scrub; scrub = null; if (s.moved) seek(s.t); else if (held) seek(s.t); else playAt(s.t); return; }
+  if (dragging == null) return; regen(all[dragging]); regen(all[dragging + 1]); const i = all[dragging].on || !all[dragging + 1].on ? dragging : dragging + 1; dragging = null; draw(); mark(i); changed(); tip('邊界改好了。'); };
 $('#tl').addEventListener('pointerup', endDrag); $('#tl').addEventListener('pointercancel', endDrag);
 $('#split').onclick = () => {
   const a = all[current]; if (!a) return;
@@ -553,6 +562,8 @@ document.addEventListener('click', (e) => { const b = e.target.closest('button')
 const typing = (el) => /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.type !== 'checkbox';
 document.addEventListener('keydown', (e) => { if (e.code !== 'Space' || typing(e.target)) return; e.preventDefault(); if (!e.repeat) togglePause(); });
 document.addEventListener('keyup', (e) => { if (e.code === 'Space' && !typing(e.target)) e.preventDefault(); });
+// ← → 把紅線往前、往後移 0.1 秒（按住 Shift 是 1 秒），用來找到要切的那一瞬間
+document.addEventListener('keydown', (e) => { if ((e.code !== 'ArrowLeft' && e.code !== 'ArrowRight') || typing(e.target) || !video) return; e.preventDefault(); const d = (e.shiftKey ? 1 : 0.1) * (e.code === 'ArrowLeft' ? -1 : 1); seek(Math.min(DUR - 0.05, Math.max(0, video.currentTime + d))); });
 
 // ---------- 風格、排版、推近 ----------
 function drawThemes() {

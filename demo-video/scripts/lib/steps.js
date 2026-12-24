@@ -54,7 +54,15 @@
     const idle = (to) => { const gap = to - cursor; if (gap > IDLE) { piece(cursor + 0.5, 1); piece(to - 0.5, Math.min(8, Math.max(2, Math.round(gap / 1.2)))); } piece(to, 1); };
     // 時間點：推近、拉遠、點擊，照時間排
     const marks = [];
-    cams.forEach((c, i) => { marks.push({ t: c.from, zoom: c }); const next = cams[i + 1]; if (!next || next.from - c.to > 1.2) marks.push({ t: c.to, unzoom: true }); }); // 馬上又要推近到別處時不先拉遠，直接移過去
+    // 下一次放大在 PAN 秒內就開始時不先拉遠：鏡頭維持放大，直接平移過去（不然畫面會一直放大又縮小）。
+    // 平移時兩邊的倍數也不要差太多
+    const PAN = 4;
+    cams.forEach((c, i) => {
+      const prev = cams[i - 1], next = cams[i + 1];
+      if (prev && c.from - prev.to <= PAN) c.scale = Math.min(prev.scale + 0.15, Math.max(prev.scale - 0.15, c.scale));
+      marks.push({ t: c.from, zoom: c });
+      if (!next || next.from - c.to > PAN) marks.push({ t: c.to, unzoom: true });
+    });
     for (const c of clicks) if (c.t >= start && c.t < end) marks.push({ t: c.t, tap: c });
     marks.sort((a, b) => a.t - b.t);
     for (const m of marks) {

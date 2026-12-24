@@ -324,6 +324,15 @@ class MsgTest(unittest.TestCase):
         result, _ = convert(msgbuilder.build_msg(**fields))
         self.assertTrue(any("層數太多" in warning for warning in result.warnings))
 
+    def test_file_name_with_spaces_gives_usable_picture_paths(self):
+        from tomd import vision
+        data = msgbuilder.build_msg(subject="s", html=b"<p>x</p><img src='cid:a'>", attachments=[
+            {"name": "a.png", "data": msgbuilder.png(300, 200), "cid": "a", "hidden": True}])
+        result, folder = convert(data, name="RE 風扇 (v2) #3.msg")
+        self.assertIn("![a](RE_風扇_v2_3_assets/img-001.png)", result.markdown)
+        self.assertTrue(os.path.exists(os.path.join(folder, "RE_風扇_v2_3_assets", "img-001.png")))
+        self.assertEqual(vision.count_targets(result.markdown), (1, 0), "看圖流程認得這張圖")
+
     def test_empty_mail(self):
         result, _ = convert(msgbuilder.build_msg(), name="無主旨.msg")
         self.assertIn("# 無主旨\n\n## 內文\n\n（沒有內文）", result.markdown)

@@ -1,0 +1,8 @@
+{
+  "name": "小舖訂單",
+  "tagline": "三步建立一張訂單",
+  "serve": "site",
+  "desktop": true,
+  "windows": { "app": { "url": "/index.html?slow=1", "w": 1180, "h": 700, "style": "app" } },
+  "maxSeconds": 60
+}

@@ -14,3 +14,5 @@ draft-frames/
 *-frames/
 *.record.plan.json
 *.review.json
+.profile/
+out/

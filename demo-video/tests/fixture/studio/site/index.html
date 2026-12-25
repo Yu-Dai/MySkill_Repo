@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><title>小舖訂單</title>
+<style>
+body{margin:0;font:15px/1.5 "Segoe UI","Microsoft JhengHei","Noto Sans TC",sans-serif;color:#1c2433;background:#f4f6fa}
+header{background:#1c2b4a;color:#fff;padding:14px 24px;display:flex;align-items:center;gap:16px}
+header h1{font-size:18px;margin:0}header input{margin-left:auto;padding:7px 12px;border-radius:8px;border:0;width:220px}
+main{display:grid;grid-template-columns:1fr 340px;gap:20px;padding:20px 24px}
+.panel{background:#fff;border-radius:12px;padding:18px 20px;box-shadow:0 2px 8px rgba(20,30,60,.08)}
+h2{font-size:16px;margin:0 0 12px}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:9px 8px;border-bottom:1px solid #e6eaf1}
+.tag{padding:2px 10px;border-radius:99px;font-size:12px;background:#e6f4ec;color:#1f7a4d}.tag.wait{background:#fdf1dc;color:#9a6a12}
+button{font:inherit;padding:8px 16px;border-radius:8px;border:0;background:#2f6fde;color:#fff;cursor:pointer}
+button.ghost{background:#e8edf6;color:#1c2b4a}
+form{display:grid;gap:10px;margin-top:6px}form input,form select{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid #cdd5e3}
+#busy{display:none;color:#6a7488;margin-top:10px}#done{display:none;margin-top:10px;padding:10px 12px;border-radius:8px;background:#e6f4ec;color:#1f7a4d;font-weight:600}
+svg text{font-size:11px;fill:#6a7488}
+</style></head><body>
+<header><h1>小舖訂單</h1><input id="search" placeholder="搜尋訂單"></header>
+<main>
+  <section class="panel"><h2>今天的訂單</h2>
+    <table id="orders"><thead><tr><th>編號</th><th>品項</th><th>數量</th><th>狀態</th></tr></thead><tbody>
+      <tr><td>A-101</td><td>手沖咖啡豆</td><td>2</td><td><span class="tag">已出貨</span></td></tr>
+      <tr><td>A-102</td><td>濾紙 100 入</td><td>1</td><td><span class="tag wait">待出貨</span></td></tr>
+      <tr><td>A-103</td><td>陶瓷濾杯</td><td>1</td><td><span class="tag">已出貨</span></td></tr>
+    </tbody></table>
+    <h2 style="margin-top:22px">本週出貨量</h2>
+    <svg id="chart" viewBox="0 0 520 150" width="520" height="150"><g fill="#2f6fde"><rect x="20" y="90" width="50" height="40"/><rect x="100" y="70" width="50" height="60"/><rect x="180" y="50" width="50" height="80"/><rect x="260" y="60" width="50" height="70"/><rect x="340" y="30" width="50" height="100"/><rect x="420" y="15" width="50" height="115"/></g><g><text x="32" y="145">週一</text><text x="112" y="145">週二</text><text x="192" y="145">週三</text><text x="272" y="145">週四</text><text x="352" y="145">週五</text><text x="432" y="145">週六</text></g></svg>
+  </section>
+  <aside class="panel"><h2>新增訂單</h2>
+    <form id="f"><input name="item" placeholder="品項名稱"><input name="qty" placeholder="數量" value="1"><select name="ship"><option>宅配</option><option>超商取貨</option></select><button type="submit">送出訂單</button><button type="button" class="ghost" id="reset">清空</button></form>
+    <div id="busy">處理中…</div><div id="done">訂單已建立</div>
+  </aside>
+</main>
+<script>
+const f = document.getElementById('f'); let n = 104;
+f.addEventListener('submit', (e) => { e.preventDefault(); const item = f.item.value.trim(); if (!item) return; busy.style.display = 'block'; done.style.display = 'none';
+  setTimeout(() => { busy.style.display = 'none'; done.style.display = 'block'; const tr = document.createElement('tr'); tr.id = 'new-row'; tr.innerHTML = `<td>A-${n++}</td><td></td><td></td><td><span class="tag wait">待出貨</span></td>`; tr.children[1].textContent = item; tr.children[2].textContent = f.qty.value; document.querySelector('#orders tbody').appendChild(tr); }, new URLSearchParams(location.search).get('slow') ? 4000 : 900); });
+document.getElementById('reset').onclick = () => f.reset();
+search.oninput = () => { for (const tr of document.querySelectorAll('#orders tbody tr')) tr.style.display = tr.textContent.includes(search.value) ? '' : 'none'; };
+</script></body></html>

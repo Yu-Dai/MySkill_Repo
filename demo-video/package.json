@@ -1,8 +1,13 @@
 {
   "name": "demo-video",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "把螢幕錄影做成產品展示影片",
-  "scripts": { "test": "node tests/selftest.js" },
-  "engines": { "node": ">=20" }
+  "description": "把 App 的操作做成產品展示影片",
+  "scripts": {
+    "test": "node tests/selftest.js && node tests/studio-selftest.js",
+    "test:studio": "node tests/studio-selftest.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
 }

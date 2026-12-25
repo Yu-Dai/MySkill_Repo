@@ -48,9 +48,11 @@ function init({ positional, flags }) {
   if (dir === skillRoot || dir.startsWith(skillRoot + path.sep)) throw new Blocked(`${dir} 在 skill 的資料夾裡面。`, '影片專案是使用者的東西，要放在使用者的工作資料夾；放在 skill 裡會在更新 skill 時不見。', `先 cd 到使用者的工作資料夾，再執行 node ${path.join(skillRoot, 'studio', 'studio.js')} init demo …（或把資料夾寫成完整路徑）。`, '不要把專案建在 skill 裡。');
   if (fs.existsSync(path.join(dir, 'studio.json'))) throw new Blocked(`${rel(dir)} 已經有一個專案了。`, '不會覆蓋現有的設定與場景。', '直接用它，或換一個資料夾名稱。', '不要刪掉使用者的專案。');
   if (!flags.name || (!flags.url && !flags.serve)) throw new Blocked('init 要給產品名稱和 App 的網址。', '攝影棚要知道去哪裡打開 App。', `${SELF} init ${rel(dir)} --name="產品名" --url=http://127.0.0.1:3000\n（純靜態網頁沒有伺服器時，改用 --serve=網頁資料夾）`, '不要猜網址，問使用者。');
+  const max = Number(flags.max);
+  if (!(max >= 10)) throw new Blocked('init 要給影片長度上限 --max=秒數。', '超過使用者要的長度，成品就不能用；有上限，串片時才會提醒。', `用使用者說的長度（「一分鐘內」就是 --max=60）；使用者沒意見用 --max=180。`, '不要自己決定可以超過。');
   const template = path.join(__dirname, 'template');
   fs.mkdirSync(path.join(dir, 'scenes'), { recursive: true });
-  const cfg = { name: flags.name, tagline: flags.tagline || '', ...(flags.url ? { baseUrl: String(flags.url).replace(/\/$/, '') } : { serve: ((r) => (r.startsWith('..') ? path.resolve(flags.serve) : (r.replace(/\\/g, '/') || '.')))(path.relative(dir, path.resolve(flags.serve))) }), logo: '', desktop: true, windows: { app: { url: '/', w: 1180, h: 720, style: 'app', title: flags.name } }, maxSeconds: 180 };
+  const cfg = { name: flags.name, tagline: flags.tagline || '', ...(flags.url ? { baseUrl: String(flags.url).replace(/\/$/, '') } : { serve: ((r) => (r.startsWith('..') ? path.resolve(flags.serve) : (r.replace(/\\/g, '/') || '.')))(path.relative(dir, path.resolve(flags.serve))) }), logo: '', desktop: true, windows: { app: { url: '/', w: 1180, h: 720, style: 'app', title: flags.name } }, maxSeconds: max };
   fs.writeFileSync(path.join(dir, 'studio.json'), JSON.stringify(cfg, null, 2) + '\n');
   for (const file of fs.readdirSync(path.join(template, 'scenes'))) fs.writeFileSync(path.join(dir, 'scenes', file), fs.readFileSync(path.join(template, 'scenes', file), 'utf8').replace(/__NAME__/g, flags.name).replace(/__TAGLINE__/g, flags.tagline || '一句話標語'));
   fs.writeFileSync(path.join(dir, 'story.md'), fs.readFileSync(path.join(template, 'story.md'), 'utf8').replace(/__NAME__/g, flags.name));
@@ -118,6 +120,9 @@ async function tryCmd({ positional }) {
       engine.writeState(cfg, scene, 'try', { hash: engine.sceneHash(cfg, scene), estimate: result.estimate, warnings: result.warnings });
       console.log(`\n【場景 ${scene.name} 試跑通過】預估長度 ${result.estimate.toFixed(0)} 秒`);
       console.log(`關鍵畫面（每一張都要打開來看）：\n${result.shots.map((f) => '  ' + rel(f)).join('\n') || '  （這個場景沒有字幕、推近、標註或說明卡，所以沒有截圖）'}`);
+      const ops = (sc) => fs.readFileSync(sc.file, 'utf8').split('\n').map((l) => l.trim()).filter((l) => /s\.(click|type)\(/.test(l) && !l.startsWith('//'));
+      const mine = ops(scene);
+      for (const other of engine.listScenes(cfg)) { if (other.name === scene.name) continue; const same = ops(other).filter((l) => mine.includes(l)); if (same.length >= 3) result.warnings.push(`這個場景和 ${other.name} 有 ${same.length} 個一模一樣的操作，觀眾會把同一件事看兩遍。「操作」和「操作後的結果」拍在同一個場景裡：中途用 s.chip 換標籤、s.caption 換字幕就好，然後刪掉重複的那個場景。`); }
       if (result.warnings.length) console.log(`【提醒】\n${result.warnings.map((w) => '  - ' + w).join('\n')}`);
       if (result.pageErrors.length) console.log(`【提醒】App 的頁面出現 ${result.pageErrors.length} 個腳本錯誤，第一個是：${result.pageErrors[0]}`);
     }
@@ -193,7 +198,7 @@ async function build({ positional, flags }) {
   console.log('各段長度：');
   for (const x of states) console.log(`  ${x.scene.name.padEnd(24)} ${x.st.seconds.toFixed(1).padStart(6)} 秒`);
   console.log(`\n影片：${rel(out)}\n  ${Math.floor(total / 60)} 分 ${Math.round(total % 60)} 秒，1920x1080，${(fs.statSync(out).size / 1048576).toFixed(1)} MB${audio ? '' : '（沒有音軌）'}`);
-  if (cfg.maxSeconds && total > cfg.maxSeconds) console.log(`【提醒】總長超過上限 ${cfg.maxSeconds} 秒。看上面哪幾段最長：縮短 pause、拿掉次要的步驟，或刪掉一個場景。`);
+  if (cfg.maxSeconds && total > cfg.maxSeconds) console.log(`【超過長度上限】總長 ${total.toFixed(0)} 秒，上限 ${cfg.maxSeconds} 秒。先不要交給使用者：看上面哪幾段最長，縮短 pause、拿掉次要的步驟或合併場景，重新 try、record、ok、build。真的縮不下來，就明白告訴使用者超過了幾秒、為什麼。`);
   console.log('\n【要轉告使用者】影片的路徑與長度、每一段在講什麼；請使用者從頭播一遍，想改的地方（字幕、順序、哪一段太長）告訴你，你改對應的場景後重新 try、record、ok、build。');
 }
 

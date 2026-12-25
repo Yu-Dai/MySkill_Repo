@@ -480,7 +480,16 @@ class Scene {
     const timeout = (opts.timeout || 120) * 1000;
     await this.waiting(() => loc.waitFor({ state: opts.gone ? 'hidden' : 'visible', timeout }).catch(() => { throw new StepError(`等了 ${timeout / 1000} 秒，${selector} 還是沒有${opts.gone ? '消失' : '出現'}。`); }));
     this.note('waitFor', selector);
+    await this.followZoom();
     await this.rest(0.3);
+  }
+  /** 推近的對象不見了（例如對話框關掉），鏡頭就拉回全景，免得停在空白的地方。 */
+  async followZoom() {
+    if (!this.zoomed) return;
+    const gone = !(await this.zoomed.loc.isVisible().catch(() => false));
+    if (!gone) return;
+    this.warn(`推近的 ${this.zoomed.selector} 已經不在畫面上，鏡頭自動拉回全景。接下來要讓觀眾看結果，就 s.zoom 到結果所在的元素。`);
+    await this.wide();
   }
   /** 等視窗裡出現某段文字。 */
   async waitText(win, text, opts = {}) { return this.waitFor(win, `text=${text}`, opts); }
@@ -505,12 +514,13 @@ class Scene {
     this.focus = { x: fx, y: fy, width: Math.min(VIEW.width, (desk.x + desk.w) * S + x) - fx, height: Math.min(VIEW.height, (desk.y + desk.h) * S + y) - fy };
     if (this.capNow && !this.capNow.fixed) { const pos = await this.placeCaption(this.capNow.main, this.capNow.sub, null); if (pos !== this.capNow.pos) { this.capNow.pos = pos; await this.st('caption', this.capNow.main, this.capNow.sub, pos); } }
     await this.camTo(cx, cy, scale, opts.ms || 900);
+    this.zoomed = selector ? { loc, selector } : null;
     this.note('zoom', selector || win);
     await this.shot('zoom');
     await this.rest(opts.hold == null ? 0.6 : opts.hold);
   }
   /** 鏡頭拉回全景。 */
-  async wide(opts = {}) { this.focus = null; await this.camTo(null, null, 1, opts.ms || 900); this.note('wide'); }
+  async wide(opts = {}) { this.focus = null; this.zoomed = null; await this.camTo(null, null, 1, opts.ms || 900); this.note('wide'); }
   /** 用黃框把元素框起來。 */
   async mark(win, selector) {
     const loc = await this.locate(win, selector);
@@ -551,7 +561,7 @@ class Scene {
   /** 畫面中央顯示按下的按鍵，例如 s.keys(['Ctrl', 'K'])。只是提示，不會真的按。 */
   async keys(list) { await this.st('keys', list, this.dry ? 600 : 1700); this.note('keys', list.join('+')); await this.rest(1.2); await this.shot('keys'); await this.rest(0.7); }
   /** 停幾秒，讓觀眾看清楚。 */
-  async pause(seconds = 1) { await this.rest(seconds); }
+  async pause(seconds = 1) { await this.followZoom(); await this.rest(seconds); }
 
   // ---- 說明卡 ----
   /**

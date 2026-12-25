@@ -323,7 +323,7 @@ class Scene {
     this.dry = mode !== 'record';
     this.K = this.dry ? 1 : studio.cfg.smooth;
     this.segments = []; this.log = []; this.warnings = []; this.shots = [];
-    this.nominal = 0; this.focus = null; this.capNow = null; this.opened = new Set(); this.started = false; this.shotCount = 0;
+    this.moves = []; this.nominal = 0; this.focus = null; this.capNow = null; this.opened = new Set(); this.started = false; this.shotCount = 0;
   }
 
   // ---- 內部工具 ----
@@ -373,7 +373,11 @@ class Scene {
   async camTo(cx, cy, scale, ms = 900) {
     const K = this.K;
     this.nominal += ms / 1000 + 0.15;
+    const before = await this.st('camState');
+    const t0 = now();
     await this.span(K, async () => { await this.st('cam', cx, cy, scale, this.ms(ms) * K); await sleep(this.ms(ms) * K + 150); });
+    const after = await this.st('camState');
+    if (Math.abs(after.x - before.x) + Math.abs(after.y - before.y) > 40 || Math.abs(after.s - before.s) > 0.05) this.moves.push({ t0, t1: now() - 0.15, speed: K });
   }
   /** 字幕要放哪裡才不會壓到重點。 */
   async placeCaption(main, sub, wanted) {
@@ -427,7 +431,19 @@ class Scene {
   async pointAt(win, selector, ms = 650) {
     const loc = await this.locate(win, selector);
     await loc.scrollIntoViewIfNeeded().catch(() => {});
-    const b = await this.box(loc, selector);
+    let b = await this.box(loc, selector);
+    const cam = await this.st('camState');
+    const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
+    if (cam.zoom > 1.02 && (cx < 60 || cx > VIEW.width - 60 || cy < 60 || cy > VIEW.height - 60)) {
+      this.warn(`操作 ${selector} 的時候，它在鏡頭外面，鏡頭已經自動移過去。畫面內容換了（例如跳出對話框、換到另一區）就先 s.wide()，或 s.zoom 到新的區塊，構圖會比較好。`);
+      await this.camTo((cx - cam.x) / cam.s, (cy - cam.y) / cam.s, cam.zoom, 700);
+      this.focus = null;
+      b = await this.box(loc, selector);
+    }
+    if (this.capNow && !this.capNow.fixed) {
+      const rect = await this.st('captionRect');
+      if (overlap(rect, b)) { this.focus = b; const pos = await this.placeCaption(this.capNow.main, this.capNow.sub, null); if (pos !== this.capNow.pos) { this.capNow.pos = pos; await this.st('caption', this.capNow.main, this.capNow.sub, pos); await sleep(this.dry ? 300 : 450); this.nominal += 0.45; } }
+    }
     await this.st('cursorTo', b.x + b.width / 2, b.y + b.height / 2, this.ms(ms));
     await sleep(this.ms(ms) + 100); this.nominal += ms / 1000 + 0.1;
     return loc;
@@ -661,7 +677,7 @@ async function runScene(studio, scene, mode) {
       const outFile = path.join(cfg.out, 'scenes', scene.name + '.mp4');
       await encodeScene(picked, seconds, cfg.fps, outFile);
       // 流暢度：鏡頭移動那幾段，影片裡每秒實際有幾格不一樣的畫面
-      const moves = s.segments.filter((seg) => seg.speed !== Infinity && seg.speed === s.K && seg.t1 - seg.t0 > 0.3 * s.K);
+      const moves = s.moves.filter((seg) => seg.t1 - seg.t0 > 0.3 * s.K);
       let worst = null;
       for (const seg of moves) { const n = usable.filter((f) => f.t >= seg.t0 && f.t <= seg.t1).length; const rate = n / ((seg.t1 - seg.t0) / seg.speed); if (worst == null || rate < worst) worst = rate; }
       // 總覽圖：每個字幕、推近、標註、說明卡之後各取一格

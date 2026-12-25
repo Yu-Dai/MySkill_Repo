@@ -44,6 +44,8 @@ async function doctor() {
 
 function init({ positional, flags }) {
   const dir = path.resolve(positional[0] || 'demo');
+  const skillRoot = path.resolve(__dirname, '..');
+  if (dir === skillRoot || dir.startsWith(skillRoot + path.sep)) throw new Blocked(`${dir} 在 skill 的資料夾裡面。`, '影片專案是使用者的東西，要放在使用者的工作資料夾；放在 skill 裡會在更新 skill 時不見。', `先 cd 到使用者的工作資料夾，再執行 node ${path.join(skillRoot, 'studio', 'studio.js')} init demo …（或把資料夾寫成完整路徑）。`, '不要把專案建在 skill 裡。');
   if (fs.existsSync(path.join(dir, 'studio.json'))) throw new Blocked(`${rel(dir)} 已經有一個專案了。`, '不會覆蓋現有的設定與場景。', '直接用它，或換一個資料夾名稱。', '不要刪掉使用者的專案。');
   if (!flags.name || (!flags.url && !flags.serve)) throw new Blocked('init 要給產品名稱和 App 的網址。', '攝影棚要知道去哪裡打開 App。', `${SELF} init ${rel(dir)} --name="產品名" --url=http://127.0.0.1:3000\n（純靜態網頁沒有伺服器時，改用 --serve=網頁資料夾）`, '不要猜網址，問使用者。');
   const template = path.join(__dirname, 'template');

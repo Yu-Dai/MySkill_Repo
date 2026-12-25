@@ -30,7 +30,7 @@
       const bar = style === 'app' ? 34 : style === 'browser' ? 40 : 0;
       const availH = DESK.h - (document.body.classList.contains('plain') ? 0 : DESK.taskbar);
       const w = Math.min(def.w || 1180, DESK.w), h = Math.min(def.h || 720, availH - bar);
-      const x = def.x != null ? def.x : Math.round((DESK.w - w) / 2), y = def.y != null ? def.y : Math.round((availH - h - bar) / 2);
+      const x = def.x != null ? def.x : Math.round((DESK.w - w) / 2), y = def.y != null ? def.y : Math.max(0, Math.min(Math.max(Math.round((availH - h - bar) / 2), 84), availH - h - bar - 12)); // 上方留位置給左上角的標籤
       const el = document.createElement('div');
       el.className = 'win ' + style + (def.round ? ' round' : '');
       el.id = 'w-' + name;

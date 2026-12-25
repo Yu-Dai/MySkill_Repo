@@ -623,13 +623,23 @@ async function runScene(studio, scene, mode) {
     if (err instanceof LookStop) look = err; else failure = err;
   }
   if (capture) await capture.drain();
+  // 每一句字幕後面都要有畫面上的動作或強調，否則觀眾不知道要看哪裡
+  if (!failure && !look && mode !== 'record' && s.opened.size) {
+    const acts = ['zoom', 'mark', 'click', 'type', 'press', 'hover', 'scroll', 'waitFor', 'keys', 'show', 'open', 'goto', 'card'];
+    for (let i = 0; i < s.log.length; i++) {
+      if (s.log[i].verb !== 'caption') continue;
+      let next = s.log.length; for (let j = i + 1; j < s.log.length; j++) if (s.log[j].verb === 'caption') { next = j; break; }
+      if (!s.log.slice(i + 1, next).some((e) => acts.includes(e.verb))) { failure = new StepError(`字幕「${s.log[i].detail}」後面沒有任何畫面上的動作或強調，觀眾不知道這句話的證據在哪裡。在它後面加上：s.zoom 推近到證明這句話的元素、s.mark 把它框起來、s.pause(2) 停一下。`); failure.captionOnly = s.log[i].detail; break; }
+    }
+  }
   const t1 = now();
   const result = { name: scene.name, mode, warnings: s.warnings, shots: s.shots, estimate: s.nominal, pageErrors: [...studio.pageErrors], log: s.log };
   if (look) {
     const at = (() => { const lines = source.split('\n'); const i = lines.findIndex((l) => /^\s*await\s+s\.look\(/.test(l)); return i + 1; })();
     Object.assign(result, { ok: false, look: { win: look.win, text: formatElements(look.rows), line: at } });
   } else if (failure) {
-    const at = lineOf(failure, scene.file);
+    let at = lineOf(failure, scene.file);
+    if (failure.captionOnly) { const lines = source.split('\n'); const i = lines.findIndex((l) => l.includes('s.caption(') && l.includes(failure.captionOnly)); at = i >= 0 ? { n: i + 1, text: lines[i].trim() } : null; }
     let elements = '';
     const win = at && (/s\.\w+\(\s*['"]([a-z][a-z0-9-]*)['"]/.exec(at.text) || [])[1];
     if (win && s.opened.has(win)) { try { elements = formatElements(await listElements(s.frameOf(win), s.frame(win))); } catch { /* 列不出來就算了 */ } }
@@ -638,8 +648,8 @@ async function runScene(studio, scene, mode) {
     let message = failure instanceof StepError ? failure.message : String(failure.message || failure).split('\n')[0];
     const typo = /^s\.(\w+) is not a function/.exec(message);
     if (typo) message = `沒有 s.${typo[1]} 這個動作。可以用的有：${Object.getOwnPropertyNames(Scene.prototype).filter((n) => !['constructor', 'st', 'rest', 'ms', 'note', 'warn', 'frameOf', 'locate', 'box', 'shot', 'span', 'waiting', 'camTo', 'placeCaption', 'waitFrame', 'settle', 'pointAt'].includes(n)).join('、')}`;
-    const kind = /找不到|點不到|還是沒有|不在畫面上/.test(message) ? 'element' : 'script';
-    Object.assign(result, { ok: false, failure: { message, line: at, win, elements: kind === 'element' ? elements : '', shot, kind } });
+    const kind = /找不到|點不到|還是沒有|不在畫面上/.test(message) ? 'element' : failure.captionOnly ? 'evidence' : 'script';
+    Object.assign(result, { ok: false, failure: { message, line: at, win, elements: kind === 'script' ? '' : elements, shot, kind } });
   } else result.ok = true;
   if (capture) {
     const frames = await capture.stop();
